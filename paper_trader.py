@@ -17,7 +17,12 @@ How it works
                   gained +6 -> stop entry+5, target entry+14   ... and so on.
        wide6  : stop 6 below the entry, target 15 above, nothing moves (a stop wider than normal 1-minute noise).
        wide8  : stop 8 below the entry, target 20 above, nothing moves.
-     All four are logged side by side so you can compare them on the same trades. Change the numbers below to test others.
+       idx40_60m  : (v9.14) stop about 40 INDEX points away (12 option points x scale), NO target, exit after 60 minutes
+                    (or 15:15). Built from the 5-day paper result: PULLBACK / BREAKOUT win on the index when held, but a
+                    typical trade dips about 30 index points first, so a target + stop pair cuts them out.
+       idx40_trail: (v9.14) same 40-index-point stop, no target; once the price is about 20 index points up (6 x scale) the
+                    stop trails 40 index points (12 x scale) behind the best high. Exit at 90 minutes or 15:15.
+     All six are logged side by side so you can compare them on the same trades. Change the numbers below to test others.
   2b. A second paper trade is opened for the SAME alert on the ATM option (the strike nearest the index). Its premium is
      much higher, so its stops and targets are the same four rules multiplied by (its delta / 0.3): an ATM option with
      delta 0.5 uses 5/17, 10/25 ... instead of 3/10, 6/15 ... (an option moves about "delta" points per index point, so
@@ -68,14 +73,19 @@ EXCHANGE_TXN = 0.000495           # NSE options, % of premium, both sides (Upsto
 SEBI_FEE = 10 / 1e7               # Rs 10 per crore
 STAMP_ON_BUY = 0.00003            # 0.003% of the premium bought
 GST = 0.18                        # on brokerage + exchange charge + SEBI fee
-VARIANTS = ("fixed", "ladder", "wide6", "wide8")
+VARIANTS = ("fixed", "ladder", "wide6", "wide8", "idx40_60m", "idx40_trail")
 RULES = {                                                  # option points for an option priced about 20-25
     "fixed": dict(stop=3.0, target=10.0),
     "ladder": dict(stop=3.0, target=10.0, ladder=True),
     "wide6": dict(stop=6.0, target=15.0),
     "wide8": dict(stop=8.0, target=20.0),
+    # v9.14: index-based rules. Distances are for an option with delta 0.3 (OTM 20-25); the ATM trade multiplies them by delta/0.3,
+    # so 12 points = about 40 INDEX points (option move ~ delta x index move). target None = no target, exit by time or stop.
+    "idx40_60m": dict(stop=12.0, target=None, max_min=60),
+    "idx40_trail": dict(stop=12.0, target=None, trail=12.0, trail_start=6.0, max_min=90),
 }
-LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20"}
+LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20",
+          "idx40_60m": "40-idx-pt stop, hold 60 min", "idx40_trail": "40-idx-pt stop, trail, max 90 min"}
 ATM_TOO = os.environ.get("PAPER_ATM", "on").lower() not in ("off", "0", "no")
 OTM_TOO = os.environ.get("PAPER_OTM", "off").lower() not in ("off", "0", "no")   # 20-25 priced option lost on every rule in the first 4 days: OFF by default (PAPER_OTM=on brings it back)
 REF_DELTA = 0.3                                            # delta of an option priced about 20-25; ATM rules are scaled by delta / this
@@ -274,8 +284,9 @@ def open_pending(fetch_rows, now=None):
         for r in made:
             if r["status"] == "OPEN":
                 x = float(r["scale"])
-                rules = "3/10, ladder, 6/15, 8/20" if x == 1.0 else \
-                    f"{3 * x:.0f}/{10 * x:.0f}, ladder, {6 * x:.0f}/{15 * x:.0f}, {8 * x:.0f}/{20 * x:.0f} (x{x:.1f}, delta {r['delta'] or '?'})"
+                rules = "3/10, ladder, 6/15, 8/20, 12-pt stop 60m hold, 12-pt trail" if x == 1.0 else \
+                    (f"{3 * x:.0f}/{10 * x:.0f}, ladder, {6 * x:.0f}/{15 * x:.0f}, {8 * x:.0f}/{20 * x:.0f}, "
+                     f"{12 * x:.0f}-pt stop 60m hold, {12 * x:.0f}-pt trail (x{x:.1f}, delta {r['delta'] or '?'})")
                 lines.append(f"{r['mode']}: BUY {r['strike']} {r['opt_type']} ({r['expiry']}), chain price {r['chain_ltp']} "
                              f"(bid {r['bid'] or '-'} / ask {r['ask'] or '-'}). Stop/target: {rules}")
             else:
@@ -316,28 +327,36 @@ def simulate(c, variant, scale=1.0, exit_at=None):
     variant: one of VARIANTS. scale multiplies every distance (1 for the 20-25 option, delta/0.3 for the ATM option).
     Returns dict(reason, exit, minutes). Prices are the exit level before slippage."""
     rule = RULES[variant]
-    sl_pts, target_pts, lad = rule["stop"] * scale, rule["target"] * scale, bool(rule.get("ladder"))
+    sl_pts, lad = rule["stop"] * scale, bool(rule.get("ladder"))
+    target_pts = None if rule.get("target") is None else rule["target"] * scale     # None = no target (v9.14)
+    trail_d = None if rule.get("trail") is None else rule["trail"] * scale
+    trail_start = rule.get("trail_start", 0.0) * scale
+    max_min = rule.get("max_min")                                # time exit: at the open of the first candle this many minutes after entry
     exit_at = exit_at or EXIT_AT
     entry = float(c["Open"].iloc[0])
     t0 = c.index[0]
-    sl, tp, best = entry - sl_pts, entry + target_pts, entry
+    sl, tp, best = entry - sl_pts, (math.inf if target_pts is None else entry + target_pts), entry
     moves = []                                                   # ladder only: (minute, new stop, new target)
 
     def done(reason, price, t):
         return dict(reason=reason, exit=price, minutes=int(round((t - t0).total_seconds() / 60)),
-                    time=f"{t:%H:%M}", moves=moves, stop0=entry - sl_pts, target0=entry + target_pts)
+                    time=f"{t:%H:%M}", moves=moves, stop0=entry - sl_pts,
+                    target0=None if target_pts is None else entry + target_pts)
 
     for t, r in c.iterrows():
         o, h, lo_, cl = float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"])
         if (t.hour, t.minute) >= exit_at:
             return done("EOD 15:15", o, t)
+        if max_min and (t - t0).total_seconds() >= max_min * 60:
+            return done(f"TIME {max_min}m", o, t)
         moved = sl > entry - sl_pts + 1e-9
+        nm = "TRAIL" if trail_d is not None else "LADDER"
         if o <= sl:
-            return done("LADDER SL (gap)" if moved else "SL (gap)", o, t)
+            return done(f"{nm} SL (gap)" if moved else "SL (gap)", o, t)
         if o >= tp:
             return done("TARGET (gap)", o, t)
         if lo_ <= sl:                                            # stop first when one candle touches both
-            return done("LADDER SL" if moved else "SL", sl, t)
+            return done(f"{nm} SL" if moved else "SL", sl, t)
         if h >= tp:
             return done("TARGET", tp, t)
         if lad:
@@ -346,6 +365,10 @@ def simulate(c, variant, scale=1.0, exit_at=None):
             if abs(nsl - sl) > 1e-9:
                 moves.append((f"{t:%H:%M}", nsl, ntp))            # the minute whose high caused it; applies from the next minute
             sl, tp = nsl, ntp
+        elif trail_d is not None:                                # v9.14: trailing stop, moves up only, from the next minute
+            best = max(best, h)
+            if best - entry >= trail_start:
+                sl = max(sl, best - trail_d)
     return done("EOD (data ended)", float(c["Close"].iloc[-1]), c.index[-1])
 
 
@@ -366,7 +389,7 @@ def _apply_variants(log, idx, after, scale):
         log.loc[idx, [f"{v}_{k}" for k in ("reason", "exit", "net", "min", "exit_time", "start_stop", "start_target",
                                           "pnl_rs", "charges_rs", "real_pnl_rs", "result")]] = [
             res["reason"], f"{res['exit']:.2f}", f"{net:.2f}", str(res["minutes"]), res["time"],
-            f"{res['stop0']:.2f}", f"{res['target0']:.2f}", f"{pnl:.0f}", f"{chg:.0f}", f"{pnl - chg:.0f}", _result(net)]
+            f"{res['stop0']:.2f}", "none" if res["target0"] is None else f"{res['target0']:.2f}", f"{pnl:.0f}", f"{chg:.0f}", f"{pnl - chg:.0f}", _result(net)]
         if v == "ladder":
             moves_text = "; ".join(f"{m} stop {a:.2f} target {b:.2f}" for m, a, b in res["moves"]) or "none"
     log.loc[idx, "ladder_moves"] = moves_text
@@ -480,9 +503,12 @@ def tally(paper_dir=None):
         out.append(f"  {title}, {len(sub)} trades:")
         out += [ln for ln in (line(sub, v) for v in VARIANTS) if ln]
     otm = done[done["mode"] == "OTM"]
+    by_mode = "OTM" if len(otm) else "ATM"                # v9.14: OTM is off by default, so the alert-type breakdown uses ATM then
+    if not len(otm):
+        otm = done[done["mode"] == "ATM"]
     kinds = sorted({k for ks in otm["kinds"] for k in ks.split(" + ")})
     if len(kinds) > 1:                                    # by alert type (a merged alert counts under each of its types)
-        out.append(f"  by alert type, {PREMIUM_MIN:g}-{PREMIUM_MAX:g} option, total pts ({' | '.join(VARIANTS)}):")
+        out.append(f"  by alert type, {by_mode if by_mode == 'ATM' else f'{PREMIUM_MIN:g}-{PREMIUM_MAX:g}'} option, total pts ({' | '.join(VARIANTS)}):")
         for k in kinds:
             sub = otm[otm["kinds"].apply(lambda s, k=k: k in s.split(" + "))]
             tot = [pd.to_numeric(sub[f"{v}_net"], errors="coerce").sum() for v in VARIANTS]
