@@ -1,7 +1,20 @@
 """
-Nifty 50 multi-signal scanner v9.13 (Upstox) -> Telegram alerts. Places NO orders.
+Nifty 50 multi-signal scanner v9.14 (Upstox) -> Telegram alerts. Places NO orders.
 Educational tool only. Not financial advice.
 
+v9.14 change (rule changes, from a replay of 33 days 1 Oct - 30 Nov 2026, +30/-30 within 60 min, index points, no costs):
+(1) NEW live alert SR BOUNCE (price-action support / resistance): swing highs / lows on 5-minute candles (3 candles each side, today
+only, plus yesterday's high / low) are merged into zones (12 pts); a zone needs SRB_MIN_TOUCHES (2) touches. CALL = a candle dips into a
+support zone and closes back above it green; PUT = the mirror at resistance. CALL needs EMA21 > EMA50 and futures above VWAP, PUT the
+reverse. 09:30 to 14:00. Stop / target +/-30 like BREAKOUT / PULLBACK. Paper-traded like every other alert.
+(2) PULLBACK start is unchanged (10:00). A 11:00 start looked better on the raw signals but lost 135 pts in the full replay.
+(3) BREAKOUT stops 14:00 (was 14:30): 14:xx+ breakouts lost 38 pts on 14 trades (full replay: BREAKOUT +266 -> +304).
+(4) SWING needs EMA21/EMA50 and futures VWAP on the signal's side (SWING_TREND_CONFIRM); it replaces the old against-the-open block for
+SWING. Swings with trend + VWAP agreeing made +232 pts on 41, the rest lost 99 on 75 (November only: small sample).
+(5) PAPER_ONLY_KINDS is empty: every live alert is paper-traded, so the paper record is complete.
+(6) SAME_DIR_COOLDOWN_MIN: optional, default 0 = off. Full replay: a 15-minute same-direction cooldown cut profit from +2,229 to +1,595 pts, so it stays off.
+(7) Telegram errors no longer print the request URL (it contains the bot token).
+All of this was chosen on the same data it was measured on: expect less live. Every change has its own switch / setting.
 v9.13 change: SUPPORT / RESISTANCE line in every live CALL/PUT alert (information only, nothing is blocked, no signal rule changed).
 Levels used: previous day high / low / close, today's high / low so far (before the signal candle), opening-range high / low, round
 numbers every SR_ROUND_STEP (100) points, and the biggest call / put OI strikes from the option chain. The alert shows the nearest
@@ -205,7 +218,7 @@ try:
 except ImportError:
     paper_trader = None
 PAPER_TRADING = True             # v9.6: simulate an option trade for every live alert (no real orders)
-PAPER_ONLY_KINDS = ("BREAKOUT", "SWING")   # v9.11: paper-trade ONLY alerts that include one of these types (empty tuple = all live alerts). SWING is back in v9.12; from 14:00 (SWING) and 14:30 (BREAKOUT) those types stop, so later alerts are alert-only
+PAPER_ONLY_KINDS = ()   # v9.14: empty = paper-trade every live alert. Old value was ("BREAKOUT", "SWING"). # v9.11: paper-trade ONLY alerts that include one of these types (empty tuple = all live alerts). SWING is back in v9.12; from 14:00 (SWING) and 14:30 (BREAKOUT) those types stop, so later alerts are alert-only
 PAPER_SKIP_KINDS = ()            # alert types that get NO paper trade, e.g. ("VOLUME PRICE",). Empty = every live alert is paper-traded
 
 INDEX_KEY = "NSE_INDEX|Nifty 50"
@@ -214,7 +227,7 @@ REFRESH_SECONDS = 60
 
 # ---- v7 time rules (edit to tune) ----
 NO_NEW_AFTER = (15, 30)      # alerts allowed through the whole session (09:15 to 15:30)
-BREAKOUT_LAST = (14, 30)      # v9.12: no new BREAKOUT alert from 14:30
+BREAKOUT_LAST = (14, 0)       # v9.14: no new BREAKOUT alert from 14:00 (was 14:30)
 
 # ---- v8 SWING top/bottom settings (edit to tune) ----
 SWING_PTS = 40               # reversal, in points, off the extreme that confirms a top or bottom
@@ -231,6 +244,15 @@ SR_ROUND_STEP = 100          # round-number levels every this many points (100 -
 SR_USE_OI_WALLS = True       # also use the biggest call (resistance) / put (support) OI strikes from the option chain
 SR_MERGE_PTS = 5             # levels this close to the nearest one are shown together
 SWING_LAST = (14, 0)           # v9.12: no NEW SWING alert from this time (an open swing idea still gets its stop / exit message)
+SWING_TREND_CONFIRM = True   # v9.14: SWING needs EMA21/EMA50 and futures-vs-VWAP on the signal's side (replaces the against-the-open block for SWING)
+SRB_ENABLED = True           # v9.14: SR BOUNCE alert (price-action support / resistance)
+SRB_FIRST = (9, 30)          # no SR BOUNCE before this time
+SRB_LAST = (14, 0)           # no NEW SR BOUNCE from this time (14:xx won 41% in the replay)
+SRB_SWING_N = 3              # a swing high / low = highest / lowest of this many 5-minute candles on each side
+SRB_ZONE_PTS = 12            # swing levels this close together are one zone
+SRB_MIN_TOUCHES = 2          # a zone needs this many swing touches
+SRB_BUF = 6                  # the candle must reach within this many points of the zone (and not pierce it by more than 2x)
+SAME_DIR_COOLDOWN_MIN = 0    # v9.14: 0 = off. N = no second live alert in the SAME direction within N minutes of the last one (other types)
 
 # ---- v9.8 VOLUME PRICE signal (live CALL / PUT alert, futures-VWAP confirmed; edit to tune) ----
 VP_WINDOW = 3                # candles used: average volume ratio and price move over the last 3 candles
@@ -326,7 +348,7 @@ FAKE_VOL_RATIO = 1.5
 FAKE_MARGIN_PCT = 0.05
 PULL_BOUNCE_WINDOW = 6
 PULL_NO_ENTRY_AFTER = (14, 0)     # v9.13: was 14:30 (5 pullbacks from 14:00 on won 0 of 5 in the 37-day replay; v8.4 saw 40% after 14:00)
-PULL_NO_ENTRY_BEFORE = (10, 0)    # v9.0: pullbacks only 10:00-14:30
+PULL_NO_ENTRY_BEFORE = (10, 0)    # pullbacks only 10:00-14:00. v9.14 tried 11:00: the full replay made 135 pts LESS, so it stays 10:00
 PULL_MIN_RANGE_PCT = 0.20
 REV_CROSS_WINDOW = 10
 REV_VWAP_WINDOW = 15
@@ -347,8 +369,10 @@ MAX_RUN_MIN = float(os.environ.get("SCAN_MAX_MINUTES", "0") or 0)   # 0 = never 
 # ---- What is sent live vs only counted in the end-of-day summary ----
 # ---- v8.3 ACCURACY MODE: fewer, stricter alerts (False = v8.2 behaviour) ----
 ACCURACY_MODE = True
-LIVE_KINDS = (("OPENING BREAK", "BREAKOUT", "PULLBACK", "SWING", "VOLUME PRICE") if ACCURACY_MODE
-              else ("OPENING BREAK", "BREAKOUT", "FAKE BREAKOUT", "PULLBACK", "SWING", "VOLUME PRICE"))
+LIVE_KINDS = (("OPENING BREAK", "BREAKOUT", "PULLBACK", "SWING", "VOLUME PRICE", "SR BOUNCE") if ACCURACY_MODE
+              else ("OPENING BREAK", "BREAKOUT", "FAKE BREAKOUT", "PULLBACK", "SWING", "VOLUME PRICE", "SR BOUNCE"))
+if not SRB_ENABLED:
+    LIVE_KINDS = tuple(k for k in LIVE_KINDS if k != "SR BOUNCE")
 OB_MAX_RISK_PTS = 60         # skip OPENING BREAK if the stop (range middle) is further than this from the entry
 FLIP_COOLDOWN_MIN = 30       # no live alert in the opposite direction within this many minutes of the last live alert
 CHOP_WINDOW = 30             # candles checked for chop
@@ -359,7 +383,7 @@ SEND_WAIT_NOTES = False
 # ---- Alignment filter: signals that go against price vs the day's open ----
 ALIGN_MODE = "block" if ACCURACY_MODE else "tag"   # "tag" = send but mark "against the open"; "block" = skip them; "off" = ignore
 ALIGN_KINDS = tuple(k for k in ("INDICATION", "BREAKOUT", "FAKE BREAKOUT", "PULLBACK", "SWING")
-                    if not (ACCURACY_MODE and k == "BREAKOUT"))   # a BREAKOUT already needs price on the right side of VWAP and EMAs
+                    if not (ACCURACY_MODE and k == "BREAKOUT") and not (SWING_TREND_CONFIRM and k == "SWING"))   # a BREAKOUT already needs price on the right side of VWAP and EMAs
 
 # ---- Opening read (09:30) and OPENING BREAK ----
 SEND_OPENING_READ = True
@@ -393,7 +417,7 @@ def send_telegram(text: str, silent: bool = False) -> None:
             if not r.ok:
                 print(f"  Telegram error {r.status_code}: {r.text}")
         except requests.RequestException as e:
-            print(f"  Telegram send failed: {e}")
+            print(f"  Telegram send failed: {type(e).__name__}")
 
 
 def send_telegram_file(path: str, caption: str = "") -> None:
@@ -411,7 +435,7 @@ def send_telegram_file(path: str, caption: str = "") -> None:
         if not r.ok:
             print(f"  Telegram file error {r.status_code}: {r.text}")
     except (requests.RequestException, OSError) as e:
-        print(f"  Telegram file send failed: {e}")
+        print(f"  Telegram file send failed: {type(e).__name__}")
 
 
 def fetch_candles(key: str) -> pd.DataFrame:
@@ -1158,6 +1182,7 @@ KINDS = (("INDICATION", "SUMMARY only (3 of 10 won)"),
          ("TREND REVERSE", "SUMMARY only (33 seen, 36% won, -286 pts)"),
          ("OPENING BREAK", "MEDIUM confidence (7 of 10 won with the stop)"),
          ("SWING", "MEDIUM confidence (89 seen, about 44% won, +1,121 pts held to the next swing; late by design)"),
+         ("SR BOUNCE", "MEDIUM confidence (price-action support / resistance zone touched 2+ times, EMA + VWAP agree; about 59% hit +30 before -30 in a 33-day replay, 09:30-14:00, no costs)"),
          ("VOLUME PRICE", "MEDIUM confidence (about 6 in 10 hit +30 before -30 in 60 min, 181 seen in 35 days, VWAP + 30-min momentum confirmed; no costs, one rising month)"))
 
 
@@ -1184,6 +1209,8 @@ def time_ok(df, kind) -> bool:
         return False
     if kind == "VOLUME PRICE" and hm >= VP_LAST:      # v9.13
         return False
+    if kind == "SR BOUNCE" and hm >= SRB_LAST:        # v9.14
+        return False
     return not (kind == "BREAKOUT" and hm >= BREAKOUT_LAST)
 
 
@@ -1206,6 +1233,9 @@ def accuracy_ok(df, ind, s, st) -> bool:
     if (st.last_dir is not None and s["signal"] != st.last_dir
             and (df.index[-1] - st.last_dir_t).total_seconds() < FLIP_COOLDOWN_MIN * 60):
         return False
+    if (SAME_DIR_COOLDOWN_MIN and st.last_dir is not None and s["signal"] == st.last_dir
+            and 0 < (df.index[-1] - st.last_dir_t).total_seconds() < SAME_DIR_COOLDOWN_MIN * 60):
+        return False       # v9.14: a second alert on the same move
     return not (s["kind"] in CHOP_KINDS and choppy(ind)[0])
 
 
@@ -1434,6 +1464,76 @@ def detect_volume_price(df, ind):
                     "Replay: about 6 in 10 hit +30 before -30 (35 days, no costs). Keep the stop."]}
 
 
+def sr_swing_zones(df):
+    """v9.14: price-action zones from 5-minute swing highs / lows (today, only confirmed swings) plus yesterday's high / low.
+    Returns a list of (level, touches). A swing is confirmed once SRB_SWING_N candles have closed after it."""
+    f = df.resample("5min", label="left", closed="left").agg({"High": "max", "Low": "min"}).dropna()
+    n = SRB_SWING_N
+    now_end = df.index[-1] + pd.Timedelta(minutes=1)
+    hi, lo, ts = f["High"].values, f["Low"].values, f.index
+    pts = []
+    for i in range(n, len(f) - n):
+        if ts[i] + pd.Timedelta(minutes=5 * (n + 1)) > now_end:
+            break
+        hs, ls = hi[i - n:i + n + 1], lo[i - n:i + n + 1]
+        if hi[i] == hs.max() and (hs == hi[i]).sum() == 1:
+            pts.append(float(hi[i]))
+        if lo[i] == ls.min() and (ls == lo[i]).sum() == 1:
+            pts.append(float(lo[i]))
+    for k in ("high", "low"):
+        if _PREV.get(k):
+            pts.append(float(_PREV[k]))
+    if not pts:
+        return []
+    pts.sort()
+    cl = [[pts[0]]]
+    for x in pts[1:]:
+        if x - sum(cl[-1]) / len(cl[-1]) <= SRB_ZONE_PTS:
+            cl[-1].append(x)
+        else:
+            cl.append([x])
+    return [(sum(c) / len(c), len(c)) for c in cl]
+
+
+def detect_sr_bounce(df, ind):
+    """SR BOUNCE (v9.14): the last candle dips into a support zone and closes back above it (CALL), or spikes into a
+    resistance zone and closes back below it (PUT). Zone needs SRB_MIN_TOUCHES touches; EMA21/EMA50 and futures VWAP must agree."""
+    if not SRB_ENABLED or len(df) < 40 or len(ind) < len(df):
+        return None
+    t = df.index[-1]
+    if (t.hour, t.minute) < SRB_FIRST:
+        return None
+    r, p, x = df.iloc[-1], df.iloc[-2], ind.iloc[-1]
+    gap = x["vwap_gap"]
+    if pd.isna(gap) or pd.isna(x["ema21"]) or pd.isna(x["ema50"]):
+        return None
+    up_ok = x["ema21"] > x["ema50"] and gap > 0
+    dn_ok = x["ema21"] < x["ema50"] and gap < 0
+    best = None
+    for lvl, touches in sr_swing_zones(df):
+        if touches < SRB_MIN_TOUCHES:
+            continue
+        b = SRB_BUF
+        if (up_ok and lvl - 2 * b <= r.Low <= lvl + b and r.Close > lvl and r.Close > r.Open and p.Close > lvl - b):
+            d = 1
+        elif (dn_ok and lvl - b <= r.High <= lvl + 2 * b and r.Close < lvl and r.Close < r.Open and p.Close < lvl + b):
+            d = -1
+        else:
+            continue
+        if best is None or touches > best[2]:
+            best = (lvl, d, touches)
+    if best is None:
+        return None
+    lvl, d, touches = best
+    price = float(r.Close)
+    return {"signal": CALL if d > 0 else PUT, "key": f"{t:%Y-%m-%d} {round(lvl / 10)}", "entry": price,
+            "stop": price - d * ALERT_RISK_PTS, "d": d,
+            "why": [f"{'Support' if d > 0 else 'Resistance'} zone {lvl:,.0f} ({touches} swing touches today / yesterday) "
+                    f"{'held: candle dipped in and closed back above' if d > 0 else 'rejected: candle spiked in and closed back below'}",
+                    f"✓ EMA21 {'above' if d > 0 else 'below'} EMA50, futures {'above' if d > 0 else 'below'} VWAP by {abs(float(gap)):.0f} pts",
+                    "Replay (33 days, 09:30-14:00): about 59% hit +30 before -30, no costs. Keep the stop."]}
+
+
 def opening_break_outcome(d, t, sig, i):
     """Result of an opening break held to the exit time, with a stop at the range middle."""
     sign = 1 if sig == CALL else -1
@@ -1585,8 +1685,16 @@ def scan_candle(df, fut):
     if ob:
         out.append({"kind": "OPENING BREAK", **ob})
     sw = detect_swing(df)
+    if sw and SWING_TREND_CONFIRM:        # v9.14: trend + futures VWAP must be on the swing's side
+        g = ind["vwap_gap"].iloc[-1]
+        ok = (not pd.isna(g)) and sw["d"] * (ind["ema21"].iloc[-1] - ind["ema50"].iloc[-1]) > 0 and sw["d"] * g > 0
+        if not ok:
+            sw = None
     if sw:
         out.append({"kind": "SWING", **sw})
+    sr = detect_sr_bounce(df, ind)
+    if sr:
+        out.append({"kind": "SR BOUNCE", **sr})
     vp = detect_volume_price(df, ind)
     if vp:
         out.append({"kind": "VOLUME PRICE", **vp})
@@ -1777,4 +1885,309 @@ def day_signals(df: pd.DataFrame, fut, skipped=None, late=None):
     for i in range(IND_MIN_CANDLES - 1, len(df)):
         d = df.iloc[: i + 1]
         f = fut[fut.index <= d.index[-1]] if fut is not None else None
-        sigs
+        sigs, ind_d = scan_candle(d, f)
+        for s in sigs:
+            if not time_ok(d, s["kind"]):
+                if late is not None and st_late.allow(s["kind"], s["key"], d.index[-1]):
+                    late.append((d.index[-1], s["kind"], s["signal"], i))
+                continue
+            if not aligned_ok(d, s["kind"], s["signal"]):
+                if skipped is not None and st_skip.allow(s["kind"], s["key"], d.index[-1]):
+                    skipped.append((d.index[-1], s["kind"], s["signal"], i))
+                continue
+            if not accuracy_ok(d, ind_d, s, st):
+                continue
+            if st.allow(s["kind"], s["key"], d.index[-1]):
+                found.append((d.index[-1], s["kind"], s["signal"], i))
+                if s["kind"] in LIVE_KINDS:
+                    mark_dir(st, d, s["signal"])
+    return found
+
+
+def outcome_line(d: pd.DataFrame, t, kind, sig, i):
+    sign = 1 if sig == CALL else -1
+    entry = d["Close"].iloc[i]
+    parts, net60 = [], None
+    for mins in (30, 60):
+        w = d.iloc[i + 1: i + 1 + mins]
+        if w.empty:
+            parts.append(f"{mins}m n/a")
+            continue
+        best = max(0.0, (w["High"].max() - entry) if sign > 0 else (entry - w["Low"].min()))
+        worst = max(0.0, (entry - w["Low"].min()) if sign > 0 else (w["High"].max() - entry))
+        net = sign * (w["Close"].iloc[-1] - entry)
+        parts.append(f"{mins}m +{best:.0f}/-{worst:.0f}/{net:+.0f}")
+        net60 = net
+    return (f"{t:%H:%M} {'CALL' if sign > 0 else 'PUT'} {kind} @{entry:,.1f} | " + " | ".join(parts)), net60
+
+
+def eod_summary(df: pd.DataFrame, fut) -> str:
+    """End-of-day summary: signals by type with times, and how each one did."""
+    d = df.between_time("09:15", "15:30")
+    skipped, late = [], []
+    found = day_signals(d, fut.between_time("09:15", "15:30") if fut is not None else None, skipped, late)
+    first, last = d.iloc[0], d.iloc[-1]
+    out = [f"SIGNALS TODAY - Nifty {d.index[-1]:%d %b %Y}",
+           f"Open {first.Open:,.1f} | High {d['High'].max():,.1f} | Low {d['Low'].min():,.1f} | "
+           f"Close {last.Close:,.1f} ({last.Close - first.Open:+,.1f} pts)", ""]
+    ev = trend_events(d, fut.between_time("09:15", "15:30") if fut is not None else None)
+    out.append("TREND (weak-trend score held %d min): " % TREND_HOLD_MIN
+               + (", ".join(f"{x} {t:%H:%M}" for t, x in ev) if ev else "none"))
+    out.append("")
+    out += flow_eod_lines(d, fut.between_time("09:15", "15:30") if fut is not None else None)
+    for kind, conf in KINDS:
+        row = []
+        for sig, name in ((CALL, "CALL"), (PUT, "PUT")):
+            times = [f"{t:%H:%M}" for t, k, s, _ in found if k == kind and s == sig]
+            row.append(f"{name} {len(times)}" + (" at " + ", ".join(times) if times else ""))
+        out.append(f"{kind}{'' if kind in LIVE_KINDS else ' (not sent)'}: " + " | ".join(row))
+    if skipped:
+        out.append("Skipped (against price vs the day's open): "
+                   + ", ".join(f"{'CALL' if sg == CALL else 'PUT'} {k.title()} {t:%H:%M}" for t, k, sg, _ in skipped[:8]))
+    if late:
+        out.append(f"Blocked by time rule (no BREAKOUT after {BREAKOUT_LAST[0]}:{BREAKOUT_LAST[1]:02d}, "
+                   f"nothing after {NO_NEW_AFTER[0]}:{NO_NEW_AFTER[1]:02d}): "
+                   + ", ".join(f"{'CALL' if sg == CALL else 'PUT'} {k.title()} {t:%H:%M}" for t, k, sg, _ in late[:8])
+                   + (f" +{len(late) - 8} more" if len(late) > 8 else ""))
+    if found:
+        out += ["", "How each did, points in the signal's direction (30m / 60m: best/worst/net):"]
+        total, nets = 0.0, 0
+        against_sum = against_n = with_sum = with_n = 0
+        merged, order = {}, []
+        for t, kind, sig, i in found:
+            if kind in ("OPENING BREAK", "SWING"):
+                continue
+            key = (t, sig, i)                       # same candle + same direction = one trade
+            if key not in merged:
+                merged[key] = []
+                order.append(key)
+            merged[key].append(kind)
+        for t, kind, sig, i in found:
+            if kind == "OPENING BREAK":
+                out.append(opening_break_outcome(d, t, sig, i))   # held to the exit time, so not added to the 60m sum
+        sw_lines, sw_total, sw_n = swing_outcomes(d)
+        if sw_lines:
+            out += sw_lines
+            out.append(f"Swing trades (held to the next swing signal or {SWING_EXIT[0]}:{SWING_EXIT[1]:02d}): "
+                       f"{sw_total:+.0f} pts over {sw_n} trades. Separate from the 60m sum below.")
+        for key in order[:30]:
+            t, sig, i = key
+            kinds = merged[key]
+            line, net60 = outcome_line(d, t, " + ".join(kinds), sig, i)
+            live = any(k in LIVE_KINDS for k in kinds)
+            tagged = ALIGN_MODE != "off" and any(
+                k in ALIGN_KINDS and not is_aligned(d.iloc[: i + 1], k, sig) for k in kinds)
+            out.append(line + ("  [against open]" if tagged else "") + ("" if live else "  [not sent]"))
+            if net60 is not None and live:
+                total, nets = total + net60, nets + 1
+                if any(k in ALIGN_KINDS for k in kinds):
+                    if tagged:
+                        against_sum, against_n = against_sum + net60, against_n + 1
+                    else:
+                        with_sum, with_n = with_sum + net60, with_n + 1
+        out.append(f"Sum of 60m nets (alerts that were sent): {total:+.0f} pts over {nets} trades "
+                   "(same-minute, same-direction signals counted once)")
+        if ALIGN_MODE != "off" and (against_n or with_n):
+            out.append(f"In line with the open: {with_n} signals {with_sum:+.0f} | against the open: {against_n} signals {against_sum:+.0f}")
+    out += ["", "Not financial advice."]
+    return "\n".join(out)
+
+
+def market_open() -> bool:
+    now = datetime.now(IST)
+    return now.weekday() < 5 and (9, 15) <= (now.hour, now.minute) <= (15, 30)
+
+
+def sync_futures(df, fut, fut_key, retries=3, wait=5):
+    """The futures candle for the newest minute can arrive a few seconds after the index candle.
+    If it is missing, volume and VWAP are unknown and the detectors would let weak signals through.
+    So: retry briefly, and if it is still missing, judge only up to the last candle that BOTH feeds have."""
+    if fut is None or not len(fut) or not len(df):
+        return df, fut
+    for _ in range(retries):
+        if fut.index[-1] >= df.index[-1]:
+            break
+        time.sleep(wait)
+        try:
+            fut = fetch_candles(fut_key)
+        except requests.RequestException:
+            break
+    if len(fut) and fut.index[-1] < df.index[-1]:
+        lag = (df.index[-1] - fut.index[-1]).total_seconds() / 60
+        if lag <= 3:
+            df = df[df.index <= fut.index[-1]]
+    return df, fut
+
+
+def wait_for_newest_candle(df, fut, fut_key, max_second=45, wait=4):
+    """v9.4: the feed often has the candle that just closed a few seconds to a minute late. If the index or futures data
+    is still missing that candle, re-fetch every `wait` s, but give up at second `max_second` of the minute so the loop
+    stays on its minute (the sleep below wakes at ~:08, and a late finish would skip a whole candle)."""
+    while True:
+        t = datetime.now(IST)
+        expected = t.replace(second=0, microsecond=0) - timedelta(minutes=1)      # the candle that just closed
+        if not len(df) or not ((9, 15) <= (expected.hour, expected.minute) <= (15, 29)):
+            return df, fut
+        have_df = df.index[-1] >= expected
+        have_fut = fut is None or not len(fut) or fut.index[-1] >= expected
+        if (have_df and have_fut) or t.second >= max_second:
+            return df, fut
+        time.sleep(wait)
+        try:
+            if not have_df:
+                df = fetch_candles(INDEX_KEY)
+            if not have_fut:
+                fut = fetch_candles(fut_key)
+        except requests.RequestException:
+            return df, fut
+
+
+def main():
+    print(f"Scanning {INDEX_KEY} every {REFRESH_SECONDS}s (multi-signal mode, v9.14).\n")
+    fut_key, fut_name = None, None
+    try:
+        fut_key, fut_name = get_future_key()
+    except Exception as e:
+        print(f"Futures lookup failed ({e}). Running without volume.")
+    print(f"Futures contract: {fut_name}")
+    summary_only = [k for k, _ in KINDS if k not in LIVE_KINDS]
+    relay_run = os.environ.get("RELAY", "").lower() == "yes"
+    if relay_run:
+        send_telegram("Scanner continuing in a fresh GitHub run (handover done). Alerts carry on as normal.")
+    else:
+        send_telegram(f"Nifty scanner v9.14 started{' (accuracy mode: fewer, stricter alerts)' if ACCURACY_MODE else ''}. Live alerts: {', '.join(LIVE_KINDS)}"
+                      f"{' + WAIT notes' if SEND_WAIT_NOTES else ''}. "
+                      + (f"Summary only: {', '.join(summary_only)}. " if summary_only else "")
+                      + f"No BREAKOUT after {BREAKOUT_LAST[0]}:{BREAKOUT_LAST[1]:02d}, nothing new after "
+                        f"{NO_NEW_AFTER[0]}:{NO_NEW_AFTER[1]:02d}. "
+                      + (f"Against-the-open signals are {'tagged' if ALIGN_MODE == 'tag' else 'blocked'}. " if ALIGN_MODE != "off" else "")
+                      + (f"Support / resistance line is on (warns within {SR_NEAR_PTS} pts). " if SR_ENABLED else "")
+                      + f"No SWING after {SWING_LAST[0]}:{SWING_LAST[1]:02d}; paper trades only for {', '.join(PAPER_ONLY_KINDS) or 'all alerts'}, later alerts are alert-only. "
+                      + f"SWING alert: a {SWING_PTS}-pt reversal off a day top or bottom (late by design). "
+                      + (f"SR BOUNCE alert: price-action support / resistance zone ({SRB_MIN_TOUCHES}+ touches), EMA + VWAP agree, {SRB_FIRST[0]}:{SRB_FIRST[1]:02d}-{SRB_LAST[0]}:{SRB_LAST[1]:02d}. " if SRB_ENABLED else "")
+                      + f"VOLUME PRICE alert: 3-candle move with volume up/down, futures-VWAP and 30-min momentum confirmed, any time of day. "
+                      + f"Volume source: {fut_name or 'none (volume unverified)'}.")
+
+    last_candle, obs_count, st = None, 0, State()
+    st.opening_read_done = relay_run          # a hand-over run must not repeat the 09:30 read
+    fetch_prev_levels()                                # v9.13: yesterday's high / low / close for the support / resistance line
+    try:
+        st.prev_close = fetch_prev_close()
+    except Exception as e:
+        print(f"Previous close not available ({e}); the opening read will skip the gap.")
+    st.trend_reported = os.environ.get("RELAY_TREND") or None   # so the handover does not repeat the TREND message
+    started = time.time()
+    while True:
+        try:
+            now = datetime.now(IST)
+            if now.weekday() < 5 and (now.hour, now.minute) > (15, 30):
+                try:
+                    df = fetch_candles(INDEX_KEY)
+                    fut = fetch_candles(fut_key) if fut_key else None
+                    summary = eod_summary(df, fut)
+                    drift_warn = None
+                    if DRIFT_CHECK:                   # v9.10: live win rate of the VOLUME PRICE alert
+                        try:
+                            dline, drift_warn = vp_drift_check(df, fut)
+                            summary += "\n\n" + dline
+                        except Exception as e:
+                            print(f"  drift check failed: {e}")
+                    if alert_logger:                  # v9.3: fill in today's outcomes, add the forward-test tally
+                        try:
+                            alert_logger.resolve_day(df)
+                            tally = alert_logger.tally()
+                            if tally:
+                                summary += "\n\n" + tally
+                        except Exception as e:
+                            print(f"  forward-test summary failed: {e}")
+                    if paper_trader and PAPER_TRADING:        # v9.5: replay today's paper trades on the option candles
+                        try:
+                            paper_trader.resolve_day(fetch_candles, f"{df.index[-1]:%Y-%m-%d}")
+                            ptxt = paper_trader.tally()
+                            if ptxt:
+                                summary += "\n\n" + ptxt
+                        except Exception as e:
+                            print(f"  paper summary failed: {e}")
+                    print(summary)
+                    send_telegram(summary)
+                    if drift_warn:
+                        send_telegram(drift_warn)
+                    if paper_trader and PAPER_TRADING:
+                        try:
+                            send_telegram_file(paper_trader.day_path(f"{df.index[-1]:%Y-%m-%d}"),
+                                               f"Paper trades of {df.index[-1]:%Y-%m-%d} (simulated, no real orders)")
+                        except Exception as e:
+                            print(f"  paper CSV to Telegram failed: {e}")
+                        try:                          # v9.7: the premium trace of the day's paper trades
+                            send_telegram_file(paper_trader.trace_path(f"{df.index[-1]:%Y-%m-%d}"),
+                                               f"Premium trace of {df.index[-1]:%Y-%m-%d}: 1-minute option prices of each paper trade")
+                        except Exception as e:
+                            print(f"  premium trace to Telegram failed: {e}")
+                    if alert_logger:                  # v9.3: the day's alerts CSV, with results, to Telegram too
+                        try:
+                            send_telegram_file(alert_logger.day_path(f"{df.index[-1]:%Y-%m-%d}"),
+                                               f"All alerts of {df.index[-1]:%Y-%m-%d} with results")
+                        except Exception as e:
+                            print(f"  alerts CSV to Telegram failed: {e}")
+                except Exception as e:
+                    print(f"End-of-day summary failed: {e}")
+                    send_telegram("Market closed. Scanner stopped for the day.")
+                print("Market closed. Stopping.")
+                break
+            if MAX_RUN_MIN and (time.time() - started) / 60 >= MAX_RUN_MIN and market_open():
+                with open("relay_needed", "w") as fh:        # the workflow starts the next run when it sees this file
+                    fh.write(st.trend_reported or "")
+                send_telegram("Handing over to a fresh GitHub run now (GitHub stops a job after 6 hours). "
+                              "Alerts continue in about a minute.")
+                print("Relay hand-over requested. Stopping this run.")
+                break
+            if not market_open():
+                print("Waiting for market open (9:15 IST, Mon-Fri)...")
+            else:
+                df = fetch_candles(INDEX_KEY)
+                if not len(df) and (now.hour, now.minute) >= (9, 35):
+                    # 20 minutes after the open and still no candles: a market holiday or no data
+                    send_telegram("No Nifty candles today, so the market looks closed (holiday?). "
+                                  "Scanner stopping for the day.")
+                    print("No candles after 09:35 on a weekday. Stopping (holiday?).")
+                    break
+                fut = None
+                if fut_key:
+                    try:
+                        fut = fetch_candles(fut_key)
+                    except requests.RequestException as e:
+                        print(f"  Futures fetch failed: {e}")
+                df, fut = wait_for_newest_candle(df, fut, fut_key)
+                now = datetime.now(IST)               # v9.4: after the wait, so the log shows the true creation time
+                df, fut = sync_futures(df, fut, fut_key, retries=0)   # the wait above replaced its retries; this only trims
+                if len(df) and df.index[-1] != last_candle:  # evaluate each candle once
+                    last_candle = df.index[-1]
+                    obs = observation(df, fut)
+                    print(obs.replace("\n", " | "))
+                    obs_count += 1
+                    if OBSERVE_TELEGRAM_EVERY and obs_count % OBSERVE_TELEGRAM_EVERY == 0:
+                        send_telegram(obs, silent=True)
+                    if (OPTION_DATA or OPTION_CSV) and len(df):
+                        option_snapshot(float(df["Close"].iloc[-1]))   # keeps the option CSV filled every 5 minutes
+                    if len(df) >= IND_MIN_CANDLES:
+                        for m in process_candle(df, fut, now, st):
+                            print(m.replace("\n", " | "))
+                            send_telegram(m)
+                        if paper_trader and PAPER_TRADING:      # v9.5: open the queued paper trades AFTER the alerts went out
+                            try:
+                                for pm in paper_trader.open_pending(paper_chain, datetime.now(IST)):
+                                    print(pm.replace("\n", " | "))
+                                    send_telegram(pm, silent=True)
+                            except Exception as e:
+                                print(f"  paper trade failed: {e}")
+                    if len(df) >= FULL_CANDLES:
+                        _, _, why, _ = analyze(df, fut)
+                        for w in why:
+                            print(f"    {w}")
+        except requests.RequestException as e:
+            print(f"Network/API error: {e}")
+        time.sleep(max(5, 68 - datetime.now(IST).second))  # wake at ~:08 of the next minute
+
+
+if __name__ == "__main__":
+    main()
