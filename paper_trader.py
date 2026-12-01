@@ -1,5 +1,5 @@
 """
-paper_trader.py - PAPER (simulated) option trades for every live alert. Places NO orders, needs no static IP.
+paper_trader.py (v9.16: optional entry guard PAPER_JUMP_MAX; v9.15: logs the premium jump before entry, separates the day before expiry) - PAPER (simulated) option trades for every live alert. Places NO orders, needs no static IP.
 
 How it works
   1. When the scanner sends a CALL / PUT alert (any live kind, SWING included), queue_signal() notes it. Right AFTER the
@@ -17,12 +17,7 @@ How it works
                   gained +6 -> stop entry+5, target entry+14   ... and so on.
        wide6  : stop 6 below the entry, target 15 above, nothing moves (a stop wider than normal 1-minute noise).
        wide8  : stop 8 below the entry, target 20 above, nothing moves.
-       idx40_60m  : (v9.14) stop about 40 INDEX points away (12 option points x scale), NO target, exit after 60 minutes
-                    (or 15:15). Built from the 5-day paper result: PULLBACK / BREAKOUT win on the index when held, but a
-                    typical trade dips about 30 index points first, so a target + stop pair cuts them out.
-       idx40_trail: (v9.14) same 40-index-point stop, no target; once the price is about 20 index points up (6 x scale) the
-                    stop trails 40 index points (12 x scale) behind the best high. Exit at 90 minutes or 15:15.
-     All six are logged side by side so you can compare them on the same trades. Change the numbers below to test others.
+     All four are logged side by side so you can compare them on the same trades. Change the numbers below to test others.
   2b. A second paper trade is opened for the SAME alert on the ATM option (the strike nearest the index). Its premium is
      much higher, so its stops and targets are the same four rules multiplied by (its delta / 0.3): an ATM option with
      delta 0.5 uses 5/17, 10/25 ... instead of 3/10, 6/15 ... (an option moves about "delta" points per index point, so
@@ -73,27 +68,28 @@ EXCHANGE_TXN = 0.000495           # NSE options, % of premium, both sides (Upsto
 SEBI_FEE = 10 / 1e7               # Rs 10 per crore
 STAMP_ON_BUY = 0.00003            # 0.003% of the premium bought
 GST = 0.18                        # on brokerage + exchange charge + SEBI fee
-VARIANTS = ("fixed", "ladder", "wide6", "wide8", "idx40_60m", "idx40_trail")
+VARIANTS = ("fixed", "ladder", "wide6", "wide8")
 RULES = {                                                  # option points for an option priced about 20-25
     "fixed": dict(stop=3.0, target=10.0),
     "ladder": dict(stop=3.0, target=10.0, ladder=True),
     "wide6": dict(stop=6.0, target=15.0),
     "wide8": dict(stop=8.0, target=20.0),
-    # v9.14: index-based rules. Distances are for an option with delta 0.3 (OTM 20-25); the ATM trade multiplies them by delta/0.3,
-    # so 12 points = about 40 INDEX points (option move ~ delta x index move). target None = no target, exit by time or stop.
-    "idx40_60m": dict(stop=12.0, target=None, max_min=60),
-    "idx40_trail": dict(stop=12.0, target=None, trail=12.0, trail_start=6.0, max_min=90),
 }
-LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20",
-          "idx40_60m": "40-idx-pt stop, hold 60 min", "idx40_trail": "40-idx-pt stop, trail, max 90 min"}
+LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20"}
 ATM_TOO = os.environ.get("PAPER_ATM", "on").lower() not in ("off", "0", "no")
 OTM_TOO = os.environ.get("PAPER_OTM", "off").lower() not in ("off", "0", "no")   # 20-25 priced option lost on every rule in the first 4 days: OFF by default (PAPER_OTM=on brings it back)
+# v9.16: optional entry guard. PAPER_JUMP_MAX=10 skips a paper trade (status SKIPPED JUMP; the ALERT is still sent) when the option's premium
+# had already risen this many % in the 3 minutes before entry. 0 = off (default): 12 trades are too few to justify a rule (see pre_jump_pct).
+try:
+    JUMP_MAX = float(os.environ.get("PAPER_JUMP_MAX", "0") or 0)
+except ValueError:
+    JUMP_MAX = 0.0
 REF_DELTA = 0.3                                            # delta of an option priced about 20-25; ATM rules are scaled by delta / this
 DEFAULT_ATM_DELTA = 0.5                                    # used when the chain gives no delta
 SCALE_MIN, SCALE_MAX = 0.5, 3.5
 
 COLS = (["date", "candle_time", "opened_at", "kinds", "signal", "opt_type", "mode", "delta", "scale", "expiry", "strike", "instrument_key",
-         "chain_ltp", "bid", "ask", "status", "note", "entry_time", "entry", "mfe60", "mae60"]
+         "chain_ltp", "bid", "ask", "status", "note", "entry_time", "entry", "mfe60", "mae60", "pre_jump_pct"]
         + [f"{v}_{k}" for v in VARIANTS for k in ("reason", "exit", "net", "min", "exit_time", "start_stop", "start_target",
                                                   "pnl_rs", "charges_rs", "real_pnl_rs", "result")]
         + ["ladder_moves"])
@@ -235,9 +231,9 @@ def queue_signal(candle_time, d, kinds, sent_at):
         _QUEUE.append((candle_time, d, kinds, sent_at))
 
 
-def open_pending(fetch_rows, now=None):
+def open_pending(fetch_rows, now=None, fetch_candles=None):
     """Open the queued paper trades (one on the 20-25 option and, unless PAPER_ATM=off, one on the ATM option per alert).
-    fetch_rows() -> (expiry, chain_rows). Call it AFTER the alerts were sent, because it makes a network call.
+    fetch_rows() -> (expiry, chain_rows). fetch_candles(instrument_key) -> option candles; used only when PAPER_JUMP_MAX > 0 (v9.16). Call it AFTER the alerts were sent, because it makes a network call.
     Returns a list of short Telegram messages (one per alert)."""
     if not _QUEUE:
         return []
@@ -270,10 +266,18 @@ def open_pending(fetch_rows, now=None):
                     row = dict(base, status="NO STRIKE", note=note)
                 else:
                     sc = 1.0 if mode == "OTM" else atm_scale(choice["delta"])
+                    jump = ""
+                    if JUMP_MAX > 0 and fetch_candles is not None:       # v9.16: premium jump in the last 3 minutes, same measure as pre_jump_pct
+                        try:
+                            jump = pre_jump_pct(fetch_candles(choice["key"]), pd.Timestamp(now).floor("min") + pd.Timedelta(minutes=1), choice["ltp"])
+                        except Exception:                                # noqa: BLE001 - if the check fails the trade is simply opened
+                            jump = ""
                     row = dict(base, strike=f"{choice['strike']:g}", instrument_key=choice["key"], chain_ltp=f"{choice['ltp']:g}",
                                bid="" if choice["bid"] is None else f"{choice['bid']:g}",
                                ask="" if choice["ask"] is None else f"{choice['ask']:g}", status="OPEN", note=note,
-                               delta="" if choice["delta"] is None else f"{choice['delta']:.2f}", scale=f"{sc:.2f}")
+                               delta="" if choice["delta"] is None else f"{choice['delta']:.2f}", scale=f"{sc:.2f}", pre_jump_pct=jump)
+                    if jump != "" and float(jump) >= JUMP_MAX:
+                        row.update(status="SKIPPED JUMP", note=f"premium +{jump}% in the last 3 min (limit {JUMP_MAX:g}%)")
             _append(day_path(base["date"]), row)
             made.append(row)
         head = f"{made[0]['signal']} alert {made[0]['candle_time']} ({kinds})"
@@ -284,9 +288,8 @@ def open_pending(fetch_rows, now=None):
         for r in made:
             if r["status"] == "OPEN":
                 x = float(r["scale"])
-                rules = "3/10, ladder, 6/15, 8/20, 12-pt stop 60m hold, 12-pt trail" if x == 1.0 else \
-                    (f"{3 * x:.0f}/{10 * x:.0f}, ladder, {6 * x:.0f}/{15 * x:.0f}, {8 * x:.0f}/{20 * x:.0f}, "
-                     f"{12 * x:.0f}-pt stop 60m hold, {12 * x:.0f}-pt trail (x{x:.1f}, delta {r['delta'] or '?'})")
+                rules = "3/10, ladder, 6/15, 8/20" if x == 1.0 else \
+                    f"{3 * x:.0f}/{10 * x:.0f}, ladder, {6 * x:.0f}/{15 * x:.0f}, {8 * x:.0f}/{20 * x:.0f} (x{x:.1f}, delta {r['delta'] or '?'})"
                 lines.append(f"{r['mode']}: BUY {r['strike']} {r['opt_type']} ({r['expiry']}), chain price {r['chain_ltp']} "
                              f"(bid {r['bid'] or '-'} / ask {r['ask'] or '-'}). Stop/target: {rules}")
             else:
@@ -372,6 +375,28 @@ def simulate(c, variant, scale=1.0, exit_at=None):
     return done("EOD (data ended)", float(c["Close"].iloc[-1]), c.index[-1])
 
 
+def pre_jump_pct(cdl, first_ts, entry, minutes=3):
+    """v9.15: how much the option premium had already jumped before the paper entry: entry price against the CLOSE of the
+    candle `minutes` minutes before the entry candle, in %. "" when that candle is not in the data. Logged only (no rule uses it yet):
+    on 30 Nov 2026 the ATM call was bought after a +10% spike in 3 minutes while the index moved about 20 points, and gave it all back."""
+    try:
+        if cdl is None or not len(cdl) or not entry:
+            return ""
+        t = pd.Timestamp(first_ts)
+        idx = pd.DatetimeIndex(cdl.index)
+        if idx.tz is None and t.tzinfo is not None:
+            t = t.tz_localize(None)
+        elif idx.tz is not None and t.tzinfo is None:
+            t = t.tz_localize(idx.tz)
+        prev = cdl[idx <= t - pd.Timedelta(minutes=minutes)]
+        if not len(prev):
+            return ""
+        base = float(prev["Close"].iloc[-1])
+        return f"{(entry / base - 1) * 100:.1f}" if base > 0 else ""
+    except Exception:                                         # noqa: BLE001 - a log column must never break the results
+        return ""
+
+
 def _result(net):
     """WIN / LOSS / FLAT from the net points (a loss is a NEGATIVE number in the *_net and *_pnl_rs columns)."""
     return "WIN" if net > 0 else "LOSS" if net < 0 else "FLAT"
@@ -425,6 +450,7 @@ def resolve_day(fetch_candles, day, path=None):
         log.loc[idx, ["entry_time", "entry"]] = [f"{after.index[0]:%H:%M}", f"{entry:.2f}"]
         w = after.iloc[:60]
         log.loc[idx, ["mfe60", "mae60"]] = [f"{max(0.0, w['High'].max() - entry):.2f}", f"{max(0.0, entry - w['Low'].min()):.2f}"]
+        log.loc[idx, "pre_jump_pct"] = pre_jump_pct(cdl, after.index[0], entry)
         _apply_variants(log, idx, after, _num(r["scale"]) or 1.0)
         log.loc[idx, ["status", "note"]] = ["DONE", log.loc[idx, "note"] if log.loc[idx, "status"] == "OPEN" else "resolved on retry"]
         n_done += 1
@@ -451,6 +477,7 @@ def rebuild_from_trace(paper_path, trace_path_):
         if not len(after):
             continue
         old = {v: _num(r[f"{v}_net"]) for v in VARIANTS}
+        log.loc[idx, "pre_jump_pct"] = pre_jump_pct(cdl, after.index[0], float(after["Open"].iloc[0]))
         _apply_variants(log, idx, after, _num(r["scale"]) or 1.0)
         rebuilt += 1
         if any(old[v] is not None and abs(old[v] - float(log.loc[idx, f"{v}_net"])) > 0.011 for v in VARIANTS):
@@ -514,16 +541,29 @@ def tally(paper_dir=None):
             tot = [pd.to_numeric(sub[f"{v}_net"], errors="coerce").sum() for v in VARIANTS]
             out.append(f"    {k}: {len(sub)} trades | " + " | ".join(f"{t:+.0f}" for t in tot))
     # expiry day (the options expire the same day: tiny premiums, huge swings) behaves very differently from other days
-    done = done.assign(daytype=["expiry day" if e and e == d_ else "other days" for e, d_ in zip(done["expiry"], done["date"])])
-    if done["daytype"].nunique() > 1 or (done["daytype"] == "expiry day").any():
+    def _dte(e, d_):                                     # v9.15: days to expiry; the day BEFORE expiry (1 DTE) is as jumpy as expiry day
+        try:
+            return (pd.Timestamp(e) - pd.Timestamp(d_)).days if e else None
+        except Exception:                                # noqa: BLE001
+            return None
+    done = done.assign(daytype=["expiry day" if _dte(e, d_) == 0 else "day before expiry" if _dte(e, d_) == 1 else "other days"
+                                for e, d_ in zip(done["expiry"], done["date"])])
+    if done["daytype"].nunique() > 1 or (done["daytype"] != "other days").any():
         out.append("  by day type (both options together, total Rs after charges; expiry day = options expire that day):")
-        for dt in ("expiry day", "other days"):
+        for dt in ("expiry day", "day before expiry", "other days"):
             sub = done[done["daytype"] == dt]
             if sub.empty:
                 continue
             tot = [real(sub, v).sum() for v in VARIANTS]
             out.append(f"    {dt}: {sub['date'].nunique()} day(s), {len(sub)} trades | " + " | ".join(f"{t:+,.0f}" for t in tot)
                        + f"   ({' | '.join(VARIANTS)})")
+    jmp = pd.to_numeric(otm["pre_jump_pct"], errors="coerce") if "pre_jump_pct" in otm else pd.Series(dtype=float)
+    if jmp.notna().sum() >= 10:                           # v9.15: did buying after a premium spike cost money? (information only)
+        net_ = pd.to_numeric(otm["wide8_net"], errors="coerce")
+        hi_, lo_ = net_[jmp >= 5].dropna(), net_[jmp < 5].dropna()
+        if len(hi_) and len(lo_):
+            out.append(f"  entry after a premium jump (3-min change >= 5%): {len(hi_)} trades avg {hi_.mean():+.1f} pts | other {len(lo_)} trades avg {lo_.mean():+.1f} pts "
+                       f"(wide 8/20 rule; information only)")
     if len(otm) < 30:
         out.append("  too few trades to judge yet")
     return "\n".join(out)
@@ -535,7 +575,7 @@ def export_all(paper_dir=None):
       all_paper_trades.csv : every trade of every day. For each rule: net points (NEGATIVE on a loss), pnl_rs (points x lot,
                              negative on a loss), charges_rs, real_pnl_rs (after charges) and result (WIN / LOSS / FLAT).
                              Old day files that lack these columns are filled in from their entry / exit / net values.
-      paper_summary.csv    : per rule (and per OTM / ATM mode): wins, losses, winning points, LOSING points (negative),
+      paper_summary.csv    : per rule, per OTM / ATM mode, first for ALL days (date = ALL) and then for each day: wins, losses, winning points, LOSING points (negative),
                              net points, Rs after slippage, charges, Rs after charges, gross profit and gross loss in Rs.
     Returns (trades path, summary path), or None if there are no paper files."""
     d = paper_dir or PAPER_DIR
@@ -556,19 +596,23 @@ def export_all(paper_dir=None):
     tpath, spath = os.path.join(d, "all_paper_trades.csv"), os.path.join(d, "paper_summary.csv")
     log.to_csv(tpath, index=False)
     rows = []
-    for mode in ("ALL", "OTM", "ATM"):
-        sub = log if mode == "ALL" else log[log["mode"] == mode]
-        for v in VARIANTS:
-            net = pd.to_numeric(sub[f"{v}_net"], errors="coerce").dropna()
-            if net.empty:
-                continue
-            real = pd.to_numeric(sub[f"{v}_real_pnl_rs"], errors="coerce").dropna()
-            rows.append({"mode": mode, "rule": v, "trades": len(net), "wins": int((net > 0).sum()), "losses": int((net < 0).sum()),
-                         "win_pct": round(100 * (net > 0).mean(), 1), "winning_points": round(net[net > 0].sum(), 2),
-                         "losing_points": round(net[net < 0].sum(), 2), "net_points": round(net.sum(), 2),
-                         "pnl_rs": round(net.sum() * LOT_SIZE), "charges_rs": round(pd.to_numeric(sub[f"{v}_charges_rs"], errors="coerce").sum()),
-                         "gross_profit_rs": round(real[real > 0].sum()), "gross_loss_rs": round(real[real < 0].sum()),
-                         "real_pnl_rs": round(real.sum())})
+    days = [("ALL", log)] + [(dd, log[log["date"] == dd]) for dd in sorted(x for x in log["date"].unique() if x)]
+    for label, dlog in days:                              # v9.16: first the overall totals (date = ALL), then one block per day
+        for mode in ("ALL", "OTM", "ATM"):
+            sub = dlog if mode == "ALL" else dlog[dlog["mode"] == mode]
+            for v in VARIANTS:
+                net = pd.to_numeric(sub[f"{v}_net"], errors="coerce").dropna()
+                if net.empty:
+                    continue
+                real = pd.to_numeric(sub[f"{v}_real_pnl_rs"], errors="coerce").dropna()
+                w, l = net[net > 0], net[net < 0]
+                rows.append({"date": label, "mode": mode, "rule": v, "trades": len(net), "wins": len(w), "losses": len(l),
+                             "win_pct": round(100 * (net > 0).mean(), 1), "winning_points": round(w.sum(), 2),
+                             "losing_points": round(l.sum(), 2), "net_points": round(net.sum(), 2),
+                             "avg_win_pts": round(w.mean(), 2) if len(w) else 0, "avg_loss_pts": round(l.mean(), 2) if len(l) else 0,
+                             "pnl_rs": round(net.sum() * LOT_SIZE), "charges_rs": round(pd.to_numeric(sub[f"{v}_charges_rs"], errors="coerce").sum()),
+                             "gross_profit_rs": round(real[real > 0].sum()), "gross_loss_rs": round(real[real < 0].sum()),
+                             "real_pnl_rs": round(real.sum())})
     pd.DataFrame(rows).to_csv(spath, index=False)
     return tpath, spath
 
