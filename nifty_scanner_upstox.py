@@ -2123,6 +2123,12 @@ def main():
                                                f"Premium trace of {df.index[-1]:%Y-%m-%d}: 1-minute option prices of each paper trade")
                         except Exception as e:
                             print(f"  premium trace to Telegram failed: {e}")
+                        try:                          # paper summary CSV: overall and per-day P&L per exit rule, with loss points and loss Rs
+                            paths = paper_trader.export_all()
+                            if paths:
+                                send_telegram_file(paths[1], "Paper summary: overall and per-day P&L per exit rule, with loss points and loss Rs")
+                        except Exception as e:
+                            print(f"  paper summary CSV to Telegram failed: {e}")
                     if alert_logger:                  # v9.3: the day's alerts CSV, with results, to Telegram too
                         try:
                             send_telegram_file(alert_logger.day_path(f"{df.index[-1]:%Y-%m-%d}"),
@@ -2175,7 +2181,7 @@ def main():
                             send_telegram(m)
                         if paper_trader and PAPER_TRADING:      # v9.5: open the queued paper trades AFTER the alerts went out
                             try:
-                                for pm in paper_trader.open_pending(paper_chain, datetime.now(IST)):
+                                for pm in paper_trader.open_pending(paper_chain, datetime.now(IST), fetch_candles=fetch_candles):
                                     print(pm.replace("\n", " | "))
                                     send_telegram(pm, silent=True)
                             except Exception as e:
