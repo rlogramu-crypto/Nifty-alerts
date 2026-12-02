@@ -1,0 +1,10 @@
+date,candle_time,sent_at,latency_s,kinds,signal,entry,stop,target,risk_pts,ctx_for,ctx_against,fixed_result,fixed_min,fixed_ambig,own_result,own_min,own_ambig,d1_result,d2_result,net60,mfe60,mae60,nth_today,losses_before
+2026-12-02,09:27,09:28:33,34,SWING,PUT,25668.95,25724.05,25613.85,55.1,,options,,,,,,,,,,,,,
+2026-12-02,09:56,09:57:13,13,VOLUME PRICE,PUT,25636.20,25666.20,25606.20,30.0,flow; vol+price,options,,,,,,,,,,,,,
+2026-12-02,10:12,10:13:29,30,VOLUME PRICE,PUT,25597.85,25627.85,25567.85,30.0,vol+price,options,,,,,,,,,,,,,
+2026-12-02,10:47,10:48:29,29,VOLUME PRICE,PUT,25564.15,25594.15,25534.15,30.0,flow; vol+price,,,,,,,,,,,,,,
+2026-12-02,11:56,11:57:28,29,VOLUME PRICE,PUT,25563.15,25593.15,25533.15,30.0,flow; vol+price,options,,,,,,,,,,,,,
+2026-12-02,12:15,12:16:32,33,PULLBACK,PUT,25547.05,25577.05,25517.05,30.0,vol+price,,,,,,,,,,,,,,
+2026-12-02,12:16,12:17:08,8,VOLUME PRICE,PUT,25553.90,25583.90,25523.90,30.0,vol+price,,,,,,,,,,,,,,
+2026-12-02,13:11,13:12:08,8,VOLUME PRICE,CALL,25643.20,25613.20,25673.20,30.0,flow; vol+price,,,,,,,,,,,,,,
+2026-12-02,13:41,13:42:12,12,VOLUME PRICE,PUT,25595.75,25625.75,25565.75,30.0,vol+price,options,,,,,,,,,,,,,
