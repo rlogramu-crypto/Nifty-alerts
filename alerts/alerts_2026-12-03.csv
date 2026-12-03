@@ -1,0 +1,7 @@
+date,candle_time,sent_at,latency_s,kinds,signal,entry,stop,target,risk_pts,ctx_for,ctx_against,fixed_result,fixed_min,fixed_ambig,own_result,own_min,own_ambig,d1_result,d2_result,net60,mfe60,mae60,nth_today,losses_before
+2026-12-03,09:39,09:40:20,21,OPENING BREAK,PUT,25717.25,25771.55,25662.95,54.3,,,,,,,,,,,,,,,
+2026-12-03,10:06,10:07:28,29,VOLUME PRICE,PUT,25596.30,25626.30,25566.30,30.0,flow; vol+price,,,,,,,,,,,,,,
+2026-12-03,10:30,10:31:29,29,PULLBACK,PUT,25595.05,25625.05,25565.05,30.0,,flow,,,,,,,,,,,,,
+2026-12-03,10:43,10:44:21,21,SWING,PUT,25572.10,25643.65,25500.55,71.6,flow,,,,,,,,,,,,,,
+2026-12-03,11:44,11:45:08,8,VOLUME PRICE,PUT,25582.95,25612.95,25552.95,30.0,flow,,,,,,,,,,,,,,
+2026-12-03,12:01,12:02:28,29,VOLUME PRICE,PUT,25532.15,25562.15,25502.15,30.0,flow,,,,,,,,,,,,,,
