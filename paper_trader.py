@@ -489,7 +489,7 @@ def rebuild_from_trace(paper_path, trace_path_):
 # ---------------------------------------------------------------- 3. summary
 def tally(paper_dir=None):
     """Text summary over all paper files (empty string if there is nothing yet)."""
-    files = sorted(glob.glob(os.path.join(paper_dir or PAPER_DIR, "paper_*.csv")))
+    files = sorted(glob.glob(os.path.join(paper_dir or PAPER_DIR, "paper_2*.csv")))      # not paper_summary.csv (written by export_all)
     frames = [_read(p) for p in files]
     log = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLS)
     if log.empty:
