@@ -1,6 +1,25 @@
 """
-Nifty 50 multi-signal scanner v9.14 (Upstox) -> Telegram alerts. Places NO orders.
+Nifty 50 multi-signal scanner v9.15 (Upstox) -> Telegram alerts. Places NO orders.
 Educational tool only. Not financial advice.
+
+v9.15 change (DAY TYPE, VWAP combine rule, India VIX, option / OI context; tested on the 38 days 1 Oct - 27 Nov 2026, no costs):
+(1) DAY TYPE message at 10:15: first-hour move (open to the 10:15 close) and futures-vs-VWAP side. TREND UP / DOWN = first hour bigger than
+DAYTYPE_MIN_FH_PTS (91, the median) AND futures on the same side of VWAP. Otherwise SMALL FIRST HOUR or MIXED. In the 38 days the trend days had the
+first-hour direction right about 92% (12 days, avg 262 pts in that direction); all other days 77% (26 days, avg 89 pts).
+(2) DAY TREND alert (once a day, 10:15 to 10:45): the combined rule above as a BUY CALL / BUY PUT idea, entry at the 10:15 close, stop idea at the
+opposite end of the first-15-minute range, exit idea 15:15. Backtest: hold to 15:15 +87 pts avg, 79% won, 19 trades; with the range stop 74% won. The
+threshold was the median of the same days, so expect less live. DAYTREND_ALERT = False turns it off. Results go to alerts/daytype_results.csv.
+(3) Other alerts after 10:15 get a line saying whether they are WITH or AGAINST the day trend. PULLBACK won 73% with it (90 alerts) and 56% against
+(18 alerts). DAYTYPE_MODE = "tag" (default) only labels; "block" drops DAYTYPE_BLOCK_KINDS alerts that go against a TREND day; "off" = nothing.
+(4) India VIX (previous close, today's value) as an information line. In the 38 days it did NOT predict trend or range (correlation about 0), so it is never a filter.
+(5) Futures OI at 10:15 (rising / falling over 15 candles) and the option line (PCR, OI walls, IV) are added to the DAY TYPE message. Rising OI days were bigger
+(313 vs 113 pts avg) but that is only 9 days with option data: information, not a filter. (6) DAY TREND CHANGE (information only): "DAY TREND WEAKENING" when a trend day's price is back through the day open for DAYTREND_FLIP_HOLD candles, and
+"DAY TREND REVERSED" when the other side then meets the trend rule. Not a trade idea and not paper-traded: following the reversal lost in the 38 days.
+(7) NEW live alert RANGE BREAKOUT (chart pattern, all days): the last six 5-minute bars (30 minutes) fit inside RB_MAX_RANGE (60) points and the
+5-minute bar that just closed finishes above their high (CALL) or below their low (PUT). 10:16-14:00, one alert per 30 minutes. 38-day test, ATM option,
+stop 15 / target 30 / 45-minute hold, costs included: 128 trades, 45% won, +Rs 8,675, only Rs 68 a trade. WITH the day trend 53% won (43 trades, +Rs 6,555), on days
+with no trend 38% (61 trades, -Rs 3,623). It is sent and paper-traded on every day as asked; the alert says which kind of day it is. Not exposed to the chop / flip filters.
+Everything has its own switch in the v9.15 settings block.
 
 v9.14 change (rule changes, from a replay of 33 days 1 Oct - 30 Nov 2026, +30/-30 within 60 min, index points, no costs):
 (1) NEW live alert SR BOUNCE (price-action support / resistance): swing highs / lows on 5-minute candles (3 candles each side, today
@@ -252,6 +271,27 @@ SRB_SWING_N = 3              # a swing high / low = highest / lowest of this man
 SRB_ZONE_PTS = 12            # swing levels this close together are one zone
 SRB_MIN_TOUCHES = 2          # a zone needs this many swing touches
 SRB_BUF = 6                  # the candle must reach within this many points of the zone (and not pierce it by more than 2x)
+# ---- v9.15 DAY TYPE / VWAP combine rule / India VIX (edit to tune) ----
+DAYTYPE_ENABLED = True       # day type message at DAYTYPE_AT + WITH / AGAINST line on live alerts
+DAYTYPE_AT = (10, 15)        # first-hour read happens on the candle at this time
+DAYTYPE_MIN_FH_PTS = 91      # first-hour move must be bigger than this (the median of 38 days) AND futures on the same side of VWAP = TREND day
+DAYTYPE_MODE = "tag"         # "tag" = label only (default), "block" = drop DAYTYPE_BLOCK_KINDS against a TREND day, "off"
+DAYTYPE_BLOCK_KINDS = ("PULLBACK", "SWING")   # used only in "block" mode. PULLBACK: 73% with the trend, 56% against (18 against alerts). SWING tops / bottoms: 62% with, 33% against (30 vs 40 alerts, +30 before -30 in 60 min)
+DAYTREND_ALERT = True        # once a day BUY CALL / PUT idea on a TREND day (entry 10:15 close, exit 15:15)
+DAYTREND_LAST = (10, 45)     # no DAY TREND alert if the scanner only sees the day type after this time (entry would be stale)
+DAYTREND_EXIT = (15, 15)     # exit idea time (also used for the end-of-day result)
+DAYTREND_CHANGE_ALERT = True # information alerts when a TREND day changes direction: WEAKENING (first-hour move erased) and REVERSED. Never a trade idea, never paper-traded
+DAYTREND_FLIP_HOLD = 3       # candles the change must hold before the alert is sent
+RB_ENABLED = True            # RANGE BREAKOUT alert (chart pattern): 30-minute tight range, then a 5-minute close beyond it
+RB_BARS = 6                  # 5-minute bars that must fit inside the range (6 = 30 minutes); also the minimum gap between two alerts
+RB_MAX_RANGE = 60            # the whole range may be at most this many index points
+RB_FIRST = (10, 16)          # first alert time
+RB_LAST = (14, 0)            # last alert time
+DAYTREND_PAPER = True        # paper-trade the DAY TREND idea too (needs paper_trader.py and PAPER_TRADING; shows up as its own kind in the paper tally)
+DAYTYPE_LOG_DIR = "alerts"   # alerts/daytype_results.csv: one row per day, keep the folder between days
+VIX_ENABLED = True           # India VIX information line (never a filter: no link to trend or range in 38 days)
+VIX_KEY = "NSE_INDEX|India VIX"
+
 SAME_DIR_COOLDOWN_MIN = 0    # v9.14: 0 = off. N = no second live alert in the SAME direction within N minutes of the last one (other types)
 
 # ---- v9.8 VOLUME PRICE signal (live CALL / PUT alert, futures-VWAP confirmed; edit to tune) ----
@@ -373,6 +413,8 @@ LIVE_KINDS = (("OPENING BREAK", "BREAKOUT", "PULLBACK", "SWING", "VOLUME PRICE",
               else ("OPENING BREAK", "BREAKOUT", "FAKE BREAKOUT", "PULLBACK", "SWING", "VOLUME PRICE", "SR BOUNCE"))
 if not SRB_ENABLED:
     LIVE_KINDS = tuple(k for k in LIVE_KINDS if k != "SR BOUNCE")
+if RB_ENABLED:
+    LIVE_KINDS = LIVE_KINDS + ("RANGE BREAKOUT",)      # v9.15
 OB_MAX_RISK_PTS = 60         # skip OPENING BREAK if the stop (range middle) is further than this from the entry
 FLIP_COOLDOWN_MIN = 30       # no live alert in the opposite direction within this many minutes of the last live alert
 CHOP_WINDOW = 30             # candles checked for chop
@@ -1183,6 +1225,7 @@ KINDS = (("INDICATION", "SUMMARY only (3 of 10 won)"),
          ("OPENING BREAK", "MEDIUM confidence (7 of 10 won with the stop)"),
          ("SWING", "MEDIUM confidence (89 seen, about 44% won, +1,121 pts held to the next swing; late by design)"),
          ("SR BOUNCE", "MEDIUM confidence (price-action support / resistance zone touched 2+ times, EMA + VWAP agree; about 59% hit +30 before -30 in a 33-day replay, 09:30-14:00, no costs)"),
+         ("RANGE BREAKOUT", "LOW confidence (thin edge: 128 trades in 38 days, 45% won, +Rs 8,675 = Rs 68 a trade with an ATM option, stop 15 / target 30 / 45 min; 53% with the day trend, 38% on no-trend days; paper trade first)"),
          ("VOLUME PRICE", "MEDIUM confidence (about 6 in 10 hit +30 before -30 in 60 min, 181 seen in 35 days, VWAP + 30-min momentum confirmed; no costs, one rising month)"))
 
 
@@ -1211,6 +1254,8 @@ def time_ok(df, kind) -> bool:
         return False
     if kind == "SR BOUNCE" and hm >= SRB_LAST:        # v9.14
         return False
+    if kind == "RANGE BREAKOUT" and not (RB_FIRST <= hm <= RB_LAST):     # v9.15
+        return False
     return not (kind == "BREAKOUT" and hm >= BREAKOUT_LAST)
 
 
@@ -1229,6 +1274,8 @@ def choppy(ind):
 def accuracy_ok(df, ind, s, st) -> bool:
     """v8.3: opposite-direction flips within FLIP_COOLDOWN_MIN are blocked, and chop blocks CHOP_KINDS."""
     if not ACCURACY_MODE or s["kind"] not in LIVE_KINDS:
+        return True
+    if s["kind"] == "RANGE BREAKOUT":      # v9.15: tested without the flip cooldown and chop filter (a range breakout comes out of a quiet range)
         return True
     if (st.last_dir is not None and s["signal"] != st.last_dir
             and (df.index[-1] - st.last_dir_t).total_seconds() < FLIP_COOLDOWN_MIN * 60):
@@ -1495,6 +1542,46 @@ def sr_swing_zones(df):
     return [(sum(c) / len(c), len(c)) for c in cl]
 
 
+def _rb_events(df) -> dict:
+    """v9.15: {time of the last 1-minute candle of a 5-minute bar: (d, range high, range low)} for every RANGE BREAKOUT today.
+    Same bar grouping as the 38-day test: bars start at 09:15, one alert per RB_BARS bars, the 6 bars before must fit in RB_MAX_RANGE."""
+    d = df[df.index.date == df.index[-1].date()]
+    if len(d) < RB_BARS * 5 + 5:
+        return {}
+    mins = d.index.hour * 60 + d.index.minute - (9 * 60 + 15)
+    bars = [(float(z["High"].max()), float(z["Low"].min()), float(z["Close"].iloc[-1]), z.index[-1],
+             (z.index[-1].hour * 60 + z.index[-1].minute - (9 * 60 + 15)) % 5)
+            for _, z in d.groupby(mins // 5)]
+    ev, last = {}, -99
+    for j in range(RB_BARS, len(bars)):
+        hi, lo, cl, end, off = bars[j]
+        prev = bars[j - RB_BARS:j]
+        ph, pl = max(b[0] for b in prev), min(b[1] for b in prev)
+        if ph - pl > RB_MAX_RANGE or off != 4 or not (RB_FIRST <= (end.hour, end.minute) <= RB_LAST):
+            continue
+        sgn = 1 if cl > ph else -1 if cl < pl else 0
+        if sgn and j - last >= RB_BARS:
+            last = j
+            ev[end] = (sgn, ph, pl)
+    return ev
+
+
+def detect_range_breakout(df, ind):
+    """RANGE BREAKOUT (v9.15): 30 minutes inside a tight range, then a 5-minute close beyond it."""
+    if not RB_ENABLED or len(df) < RB_BARS * 5 + 5:
+        return None
+    hit = _rb_events(df).get(df.index[-1])
+    if not hit:
+        return None
+    d, ph, pl = hit
+    price = float(df["Close"].iloc[-1])
+    return {"signal": CALL if d > 0 else PUT, "key": f"{df.index[-1]:%Y-%m-%d} RB {df.index[-1]:%H%M}", "entry": price,
+            "stop": price - d * ALERT_RISK_PTS, "d": d,
+            "why": [f"Tight range {pl:,.0f} to {ph:,.0f} ({ph - pl:.0f} pts) for the last {RB_BARS * 5} minutes; the 5-minute bar just closed "
+                    f"{'above' if d > 0 else 'below'} it at {price:,.1f}",
+                    "38-day test (ATM option, stop 15 / target 30 / 45 min, costs in): 45% won, only about Rs 68 a trade. Paper trade it; keep the stop."]}
+
+
 def detect_sr_bounce(df, ind):
     """SR BOUNCE (v9.14): the last candle dips into a support zone and closes back above it (CALL), or spikes into a
     resistance zone and closes back below it (PUT). Zone needs SRB_MIN_TOUCHES touches; EMA21/EMA50 and futures VWAP must agree."""
@@ -1671,6 +1758,282 @@ def fetch_prev_close():
     return float(max(candles, key=lambda c: c[0])[4])
 
 
+# ---------------------------------------------------------------- v9.15 DAY TYPE / VIX
+_VIX = {"prev": None, "now": None, "open": None}
+
+
+def _candles_get(url):
+    token = os.environ.get("UPSTOX_ACCESS_TOKEN")
+    r = requests.get(url, headers={"Accept": "application/json", "Authorization": f"Bearer {token}"}, timeout=10)
+    r.raise_for_status()
+    return r.json()["data"]["candles"]
+
+
+def fetch_vix():
+    """v9.15: India VIX previous close and today's open / latest. Never raises; fills _VIX (None where unknown)."""
+    if not VIX_ENABLED:
+        return
+    k = quote(VIX_KEY, safe="")
+    today = datetime.now(IST).date()
+    try:
+        c = _candles_get(f"https://api.upstox.com/v3/historical-candle/{k}/days/1/"
+                         f"{(today - timedelta(days=1)).isoformat()}/{(today - timedelta(days=10)).isoformat()}")
+        if c:
+            _VIX["prev"] = float(max(c, key=lambda x: x[0])[4])
+    except Exception as e:
+        print(f"  India VIX previous close not available ({e})")
+    try:
+        c = sorted(_candles_get(f"https://api.upstox.com/v3/historical-candle/intraday/{k}/minutes/1"), key=lambda x: x[0])
+        if c:
+            _VIX["open"], _VIX["now"] = float(c[0][1]), float(c[-1][4])
+    except Exception as e:
+        print(f"  India VIX today not available ({e})")
+
+
+def vix_note() -> str:
+    if not VIX_ENABLED or (_VIX["now"] is None and _VIX["prev"] is None):
+        return ""
+    cur = _VIX["now"] if _VIX["now"] is not None else _VIX["prev"]
+    txt = f"India VIX {cur:.2f}"
+    if _VIX["now"] is not None and _VIX["prev"]:
+        txt += f" ({(_VIX['now'] / _VIX['prev'] - 1) * 100:+.1f}% vs yesterday {_VIX['prev']:.2f})"
+    elif _VIX["now"] is None:
+        txt += " (yesterday's close)"
+    return txt + " - information only (no link to trend or range in 38 days)\n"
+
+
+def day_type_read(df, fut, ind):
+    """First-hour read at DAYTYPE_AT: first-hour move, futures-vs-VWAP side, futures OI. None if too few candles."""
+    mins = df.index.hour * 60 + df.index.minute
+    sub = df[mins <= DAYTYPE_AT[0] * 60 + DAYTYPE_AT[1]]
+    if len(sub) < OPENING_RANGE_MIN + 5:
+        return None
+    o = float(df["Open"].iloc[0])
+    px = float(sub["Close"].iloc[-1])
+    p = px - o
+    g = ind["vwap_gap"].reindex(sub.index).iloc[-1]
+    g = None if pd.isna(g) else float(g)
+    d = 1 if p > 0 else -1 if p < 0 else 0
+    big = abs(p) > DAYTYPE_MIN_FH_PTS
+    trend = d if (big and g is not None and d != 0 and (1 if g > 0 else -1) == d) else 0
+    if trend:
+        label = "TREND UP" if trend > 0 else "TREND DOWN"
+    elif not big:
+        label = "SMALL FIRST HOUR (low-conviction / choppy day likely)"
+    elif g is None:
+        label = "BIG FIRST HOUR (futures VWAP unknown)"
+    else:
+        label = "MIXED (first hour and futures VWAP disagree)"
+    oi_do = None
+    if fut is not None and "OI" in fut:
+        f = fut[fut.index <= sub.index[-1]][["Close", "OI"]].dropna()
+        if len(f) > OI_WINDOW:
+            oi_do = float(f["OI"].iloc[-1] - f["OI"].iloc[-1 - OI_WINDOW])
+    orr = df.iloc[:OPENING_RANGE_MIN]
+    return dict(time=f"{sub.index[-1]:%H:%M}", date=f"{sub.index[-1]:%Y-%m-%d}", open=o, price=px, fh=p, vwap_gap=g,
+                trend=trend, label=label, oi_do=oi_do, or_hi=float(orr["High"].max()), or_lo=float(orr["Low"].min()))
+
+
+def _daytype_log(row):
+    try:
+        import csv
+        os.makedirs(DAYTYPE_LOG_DIR, exist_ok=True)
+        path = os.path.join(DAYTYPE_LOG_DIR, "daytype_results.csv")
+        new = not os.path.exists(path)
+        with open(path, "a", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            if new:
+                w.writerow(["date", "time", "label", "trend", "first_hour_pts", "vwap_gap", "fut_oi_chg",
+                            "vix_prev", "vix_now", "pcr_near", "entry", "stop", "exit_pts"])
+            w.writerow(row)
+    except Exception as e:
+        print(f"  day type log failed: {e}")
+
+
+def compute_day_type(df, fut, ind, st):
+    """v9.15: once per day, at DAYTYPE_AT. Sets st.day_type and returns the Telegram messages (DAY TYPE, maybe DAY TREND)."""
+    dt = day_type_read(df, fut, ind)
+    if dt is None:
+        return []
+    st.day_type = dt
+    price = dt["price"]
+    lines = [f"DAY TYPE at {dt['time']} (first hour)",
+             f"First hour: {dt['fh']:+,.0f} pts (open {dt['open']:,.1f} to {price:,.1f})"]
+    if dt["vwap_gap"] is not None:
+        lines.append(f"Futures vs VWAP: {dt['vwap_gap']:+,.0f} pts ({'above' if dt['vwap_gap'] > 0 else 'below'})")
+    lines.append(f"Day type: {dt['label']}")
+    lines.append(f"Rule: first hour bigger than {DAYTYPE_MIN_FH_PTS} pts AND futures on the same side of VWAP = trend day. "
+                 "38 days: trend days had the first-hour direction right about 92% (12 days); other days 77% (26 days).")
+    if dt["oi_do"] is not None:
+        lines.append(f"Futures OI {OI_WINDOW}m: {'rising' if dt['oi_do'] > 0 else 'falling'} ({dt['oi_do'] / 1000:+,.0f}k) - "
+                     + ("new positions, bigger-move days were more likely" if dt["oi_do"] > 0 else "covering / unwinding, smaller days were more likely")
+                     + " (9 days only, information)")
+    pcr = None
+    if OPTION_DATA:
+        try:
+            o = option_snapshot(price)
+            pcr = o.get("pcr_near") if o else None
+        except Exception:
+            pcr = None
+    vn = vix_note() if VIX_ENABLED else ""
+    if VIX_ENABLED:
+        fetch_vix()                 # refresh once at the day-type time
+        vn = vix_note()
+    out = "\n".join(lines) + "\n" + vn + (option_line(price) if OPTION_DATA else "") + "\nNot financial advice."
+    msgs = [out]
+    entry = stop = None
+    if dt["trend"] and DAYTREND_ALERT:
+        t = df.index[-1]
+        if (t.hour, t.minute) <= DAYTREND_LAST:
+            d = dt["trend"]
+            entry = price
+            stop = dt["or_lo"] if d > 0 else dt["or_hi"]
+            risk = abs(entry - stop)
+            oi_txt = ("futures OI rising: confirmed" if dt["oi_do"] and dt["oi_do"] > 0
+                      else "futures OI falling: weaker (information)" if dt["oi_do"] is not None else "no futures OI")
+            msgs.append(f"DAY TREND: {CALL if d > 0 else PUT}\n"
+                        f"Entry {entry:,.1f} (close of {dt['time']}) | Stop idea {stop:,.1f} (other end of the first-15-minute range, "
+                        f"{risk:.0f} pts risk) | Exit idea {DAYTREND_EXIT[0]}:{DAYTREND_EXIT[1]:02d}\n"
+                        f"First hour {dt['fh']:+,.0f} pts and futures {'above' if d > 0 else 'below'} VWAP; {oi_txt}\n"
+                        "Backtest 38 days: held to 15:15, 79% won, +87 pts avg on 19 trades (74% / +82 with the range stop). "
+                        "Median threshold chosen on the same days, no costs: expect less live.\n\nNot financial advice. Use your own stop-loss.")
+    if entry is not None and DAYTREND_PAPER and paper_trader and PAPER_TRADING:
+        try:                          # opened by the main loop right after this alert has been sent
+            paper_trader.queue_signal(df.index[-1], dt["trend"], "DAY TREND", datetime.now(IST))
+        except Exception as e:
+            print(f"  day trend paper queue failed: {e}")
+    _daytype_log([dt["date"], dt["time"], dt["label"], dt["trend"], round(dt["fh"], 1),
+                  "" if dt["vwap_gap"] is None else round(dt["vwap_gap"], 1),
+                  "" if dt["oi_do"] is None else round(dt["oi_do"]), _VIX["prev"] or "", _VIX["now"] or "",
+                  "" if pcr is None else round(pcr, 2), "" if entry is None else round(entry, 1),
+                  "" if stop is None else round(stop, 1), ""])
+    return msgs
+
+
+def daytrend_change(df, ind, st) -> list:
+    """v9.15: direction-change information for a TREND day. WEAKENING = the close is back through the day open for DAYTREND_FLIP_HOLD
+    candles (the first-hour move is erased). REVERSED = then the day is DAYTYPE_MIN_FH_PTS beyond the open on the other side AND futures
+    are on the other side of VWAP for DAYTREND_FLIP_HOLD candles. Each is sent once a day. 38-day check: WEAKENING came on 4 of 12 trend days
+    and the original direction was back in profit by 15:15 on 3 of them (following the reversal averaged -66 pts); REVERSED never happened."""
+    dt, h = st.day_type, DAYTREND_FLIP_HOLD
+    if not dt or not dt.get("trend"):
+        return []
+    t = df.index[-1]
+    hm = (t.hour, t.minute)
+    if hm <= DAYTYPE_AT or hm >= DAYTREND_EXIT or len(df) < h:
+        return []
+    tr, o = dt["trend"], dt["open"]
+    px = float(df["Close"].iloc[-1])
+    side = "UP" if tr > 0 else "DOWN"
+    rec = [float(c) for c in df["Close"].iloc[-h:]]
+    out = []
+    if not dt.get("weak_sent") and all(tr * (c - o) < 0 for c in rec):
+        dt["weak_sent"] = True
+        out.append(f"DAY TREND WEAKENING ({t:%H:%M})\n"
+                   f"Nifty {px:,.1f} is back through the day open {o:,.1f} for {h} candles: the first-hour move of {dt['fh']:+,.0f} pts "
+                   f"({side} trend day) is erased.\n"
+                   "Information only, NOT a reverse-trade signal. In the 38-day check this happened on 4 of 12 trend days and the original "
+                   "direction was back in profit by 15:15 on 3 of them (following the reversal averaged -66 pts).\n"
+                   "Use it to review your stop on the DAY TREND idea, not to flip.\n\nNot financial advice.")
+    if dt.get("weak_sent") and not dt.get("rev_sent"):
+        g = [ind["vwap_gap"].iloc[-k] for k in range(1, h + 1)]
+        if (all(-tr * (c - o) > DAYTYPE_MIN_FH_PTS for c in rec) and all(pd.notna(x) for x in g)
+                and all(-tr * float(x) > 0 for x in g)):
+            dt["rev_sent"] = True
+            out.append(f"DAY TREND REVERSED ({t:%H:%M})\n"
+                       f"Nifty {px:,.1f} is {abs(px - o):,.0f} pts {'below' if tr > 0 else 'above'} the open and futures are "
+                       f"{'below' if tr > 0 else 'above'} VWAP for {h} candles: the day now meets the trend rule on the OTHER side "
+                       f"({'DOWN' if tr > 0 else 'UP'}).\n"
+                       "Information only. This had not happened in 38 days, so there is no backtest for acting on it.\n\nNot financial advice.")
+    return out
+
+
+def against_day_trend(st, signal) -> bool:
+    dt = st.day_type
+    if not DAYTYPE_ENABLED or DAYTYPE_MODE == "off" or not dt or not dt.get("trend"):
+        return False
+    return (1 if signal == CALL else -1) != dt["trend"]
+
+
+def daytype_ok(st, df, s) -> bool:
+    """'block' mode only: drop DAYTYPE_BLOCK_KINDS alerts that go against a TREND day."""
+    if DAYTYPE_MODE != "block" or s["kind"] not in DAYTYPE_BLOCK_KINDS:
+        return True
+    return not against_day_trend(st, s["signal"])
+
+
+def daytype_note(st, signal, grp=None) -> str:
+    dt = st.day_type
+    if not DAYTYPE_ENABLED or DAYTYPE_MODE == "off" or not dt:
+        return ""
+    if grp and any(x["kind"] == "RANGE BREAKOUT" for x in grp):
+        if not dt["trend"]:
+            return (f"Day type: {dt['label']} - range breakouts on days like this lost in the test "
+                    "(38% won, -Rs 3,623 over 61 trades). Paper trade only.\n")
+        side = "AGAINST" if against_day_trend(st, signal) else "WITH"
+        return (f"Day type: {dt['label']} - this breakout is {side} it "
+                "(WITH the trend 53% won, 43 trades; AGAINST 46%, 24 trades)\n")
+    if not dt["trend"]:
+        return f"Day type: {dt['label']} (information)\n"
+    side = "AGAINST" if against_day_trend(st, signal) else "WITH"
+    if grp and any(x["kind"] == "SWING" for x in grp):
+        what = "bottom" if signal == CALL else "top"
+        return (f"Day type: {dt['label']} - this swing {what} is {side} it "
+                + ("(higher quality: " if side == "WITH" else "(lower quality: ")
+                + "SWING hit +30 before -30 in 60 min 62% with the day trend, 33% against; 30 vs 40 alerts)\n")
+    return (f"Day type: {dt['label']} - this signal is {side} it "
+            "(PULLBACK won 73% with the day trend, 56% against; 90 vs 18 alerts)\n")
+
+
+def daytype_extra(st, signal) -> dict:
+    """v9.15: day type / WITH-AGAINST / VIX for the forward-test log (alert_logger extra=)."""
+    dt = st.day_type
+    vix = _VIX["now"] if _VIX["now"] is not None else _VIX["prev"]
+    short = ("" if not dt else "TREND UP" if dt["trend"] > 0 else "TREND DOWN" if dt["trend"] < 0
+             else dt["label"].split(" (")[0])
+    return {"day_type": short,
+            "vs_day_trend": "" if not (dt and dt["trend"]) else ("AGAINST" if against_day_trend(st, signal) else "WITH"),
+            "vix": "" if vix is None else f"{vix:.2f}"}
+
+
+def daytype_eod_line(df) -> str:
+    """v9.15: result of today's DAY TREND idea (entry to DAYTREND_EXIT) plus the running tally in daytype_results.csv."""
+    try:
+        import csv
+        path = os.path.join(DAYTYPE_LOG_DIR, "daytype_results.csv")
+        if not os.path.exists(path):
+            return ""
+        rows = list(csv.reader(open(path, encoding="utf-8")))
+        if len(rows) < 2:
+            return ""
+        today = f"{df.index[-1]:%Y-%m-%d}"
+        mins = df.index.hour * 60 + df.index.minute
+        ex_bar = df[mins <= DAYTREND_EXIT[0] * 60 + DAYTREND_EXIT[1]]
+        changed = False
+        for r in rows[1:]:
+            if r[0] == today and r[10] and not r[12] and len(ex_bar):
+                pts = (float(ex_bar["Close"].iloc[-1]) - float(r[10])) * int(float(r[3]))
+                r[12] = f"{pts:.1f}"
+                changed = True
+        if changed:
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerows(rows)
+        done = [r for r in rows[1:] if r[12]]
+        t = next((r for r in rows[1:] if r[0] == today), None)
+        if not t:
+            return ""
+        line = f"DAY TYPE today: {t[2]}, first hour {float(t[4]):+,.0f} pts"
+        if t[12]:
+            line += f"; DAY TREND idea result {float(t[12]):+,.0f} pts (entry {t[10]} to {DAYTREND_EXIT[0]}:{DAYTREND_EXIT[1]:02d})"
+        if done:
+            pts = [float(r[12]) for r in done]
+            line += f"\nDAY TREND live record: {len(pts)} trades, {sum(p > 0 for p in pts) * 100 // len(pts)}% won, {sum(pts):+,.0f} pts"
+        return line
+    except Exception as e:
+        print(f"  day type end-of-day line failed: {e}")
+        return ""
+
+
 def scan_candle(df, fut):
     """All signals on the latest candle. Returns (list of signal dicts, indicators)."""
     ind = indicators(df, fut)
@@ -1695,6 +2058,9 @@ def scan_candle(df, fut):
     sr = detect_sr_bounce(df, ind)
     if sr:
         out.append({"kind": "SR BOUNCE", **sr})
+    rb = detect_range_breakout(df, ind)
+    if rb:
+        out.append({"kind": "RANGE BREAKOUT", **rb})
     vp = detect_volume_price(df, ind)
     if vp:
         out.append({"kind": "VOLUME PRICE", **vp})
@@ -1721,6 +2087,7 @@ class State:
         self.last_dir, self.last_dir_t = None, None   # v8.3: direction and candle time of the last live alert
         self.combo_last, self.combo_sent_t = None, None   # v8.7
         self.last_vol_alert = None   # v8.6: candle time of the last volume alert
+        self.day_type = None         # v9.15: dict set once at DAYTYPE_AT (trend = +1 / -1 / 0)
 
     def allow(self, kind, key, now) -> bool:
         if key == self.last_key.get(kind):
@@ -1807,13 +2174,23 @@ def process_candle(df, fut, now, st: State) -> list:
                         f"RSI {rs:.0f}.{extreme}\n"
                         "Information only, not a CALL/PUT signal. Wait for a signal alert before acting.\n\n"
                         "Not financial advice.")
+    if DAYTYPE_ENABLED and st.day_type is None and hm >= DAYTYPE_AT:      # v9.15: once a day
+        try:
+            msgs.extend(compute_day_type(df, fut, ind, st))
+        except Exception as e:
+            print(f"  day type failed: {e}")
+    if DAYTYPE_ENABLED and DAYTREND_CHANGE_ALERT and st.day_type:         # v9.15: direction change on a TREND day
+        try:
+            msgs.extend(daytrend_change(df, ind, st))
+        except Exception as e:
+            print(f"  day trend change check failed: {e}")
     fired = False
     stale = (now - df.index[-1].to_pydatetime()).total_seconds() / 60 > STALE_MAX_MIN   # v9.0 stale-feed guard
     if stale:
         print(f"  Newest candle {ts} is more than {STALE_MAX_MIN} min old: live alerts held back.")
     send = [s for s in sigs
             if not stale and time_ok(df, s["kind"]) and aligned_ok(df, s["kind"], s["signal"])
-            and s["kind"] in LIVE_KINDS and accuracy_ok(df, ind, s, st)
+            and s["kind"] in LIVE_KINDS and accuracy_ok(df, ind, s, st) and daytype_ok(st, df, s)
             and context_ok(df, fut, ind, s["signal"], float(price))
             and st.allow(s["kind"], s["key"], now)]
     groups = {}
@@ -1825,8 +2202,13 @@ def process_candle(df, fut, now, st: State) -> list:
         if alert_logger:                      # v9.3: forward-test log, must never stop an alert
             try:
                 pro, con = context_votes(df, fut, ind, signal, float(price))
-                alert_logger.log_alert(df.index[-1], now, grp, 1 if signal == CALL else -1, float(price),
-                                       ALERT_RISK_PTS, pro, con)
+                _x = daytype_extra(st, signal)
+                try:
+                    alert_logger.log_alert(df.index[-1], now, grp, 1 if signal == CALL else -1, float(price),
+                                           ALERT_RISK_PTS, pro, con, extra=_x)
+                except TypeError:             # an older alert_logger.py without the v9.15 columns
+                    alert_logger.log_alert(df.index[-1], now, grp, 1 if signal == CALL else -1, float(price),
+                                           ALERT_RISK_PTS, pro, con)
             except Exception as e:
                 print(f"  alert log failed: {e}")
         if paper_trader and PAPER_TRADING and not all(s["kind"] in PAPER_SKIP_KINDS for s in grp) \
@@ -1858,7 +2240,7 @@ def process_candle(df, fut, now, st: State) -> list:
             body = "\n".join(f"[{s['kind']}] " + " / ".join(x.lstrip("✓•✗ ") for x in s["why"][:3]) for s in grp)
         top = alert_summary(df, fut, ind, signal, grp, price, ts) if ALERT_SUMMARY else ""
         msgs.append(f"{top}{head}{upd}{note}Nifty {price:,.2f} at {ts} IST\n{flow_note(df, fut, signal)}"
-                    f"{combo_note(df, ind, signal) if COMBO_IN_ALERTS else ''}{option_note(price, signal)}{expiry_day_note()}{body}\n"
+                    f"{combo_note(df, ind, signal) if COMBO_IN_ALERTS else ''}{option_note(price, signal)}{expiry_day_note()}{daytype_note(st, signal, grp)}{vix_note()}{body}\n"
                     "\nNot financial advice. Use your own stop-loss.")
     if fired:
         st.watch = None
@@ -2043,7 +2425,7 @@ def wait_for_newest_candle(df, fut, fut_key, max_second=45, wait=4):
 
 
 def main():
-    print(f"Scanning {INDEX_KEY} every {REFRESH_SECONDS}s (multi-signal mode, v9.14).\n")
+    print(f"Scanning {INDEX_KEY} every {REFRESH_SECONDS}s (multi-signal mode, v9.15).\n")
     fut_key, fut_name = None, None
     try:
         fut_key, fut_name = get_future_key()
@@ -2055,7 +2437,7 @@ def main():
     if relay_run:
         send_telegram("Scanner continuing in a fresh GitHub run (handover done). Alerts carry on as normal.")
     else:
-        send_telegram(f"Nifty scanner v9.14 started{' (accuracy mode: fewer, stricter alerts)' if ACCURACY_MODE else ''}. Live alerts: {', '.join(LIVE_KINDS)}"
+        send_telegram(f"Nifty scanner v9.15 started{' (accuracy mode: fewer, stricter alerts)' if ACCURACY_MODE else ''}. Live alerts: {', '.join(LIVE_KINDS)}"
                       f"{' + WAIT notes' if SEND_WAIT_NOTES else ''}. "
                       + (f"Summary only: {', '.join(summary_only)}. " if summary_only else "")
                       + f"No BREAKOUT after {BREAKOUT_LAST[0]}:{BREAKOUT_LAST[1]:02d}, nothing new after "
@@ -2066,10 +2448,13 @@ def main():
                       + f"SWING alert: a {SWING_PTS}-pt reversal off a day top or bottom (late by design). "
                       + (f"SR BOUNCE alert: price-action support / resistance zone ({SRB_MIN_TOUCHES}+ touches), EMA + VWAP agree, {SRB_FIRST[0]}:{SRB_FIRST[1]:02d}-{SRB_LAST[0]}:{SRB_LAST[1]:02d}. " if SRB_ENABLED else "")
                       + f"VOLUME PRICE alert: 3-candle move with volume up/down, futures-VWAP and 30-min momentum confirmed, any time of day. "
+                      + (f"DAY TYPE at {DAYTYPE_AT[0]}:{DAYTYPE_AT[1]:02d} (first hour > {DAYTYPE_MIN_FH_PTS} pts + futures-VWAP side), "
+                         f"alerts are {'blocked against' if DAYTYPE_MODE == 'block' else 'tagged with'} the day trend; DAY TREND alert {'on' if DAYTREND_ALERT else 'off'}; India VIX info {'on' if VIX_ENABLED else 'off'}. " if DAYTYPE_ENABLED else "")
                       + f"Volume source: {fut_name or 'none (volume unverified)'}.")
 
     last_candle, obs_count, st = None, 0, State()
     st.opening_read_done = relay_run          # a hand-over run must not repeat the 09:30 read
+    fetch_vix()                                        # v9.15: India VIX previous close / today
     fetch_prev_levels()                                # v9.13: yesterday's high / low / close for the support / resistance line
     try:
         st.prev_close = fetch_prev_close()
@@ -2085,6 +2470,9 @@ def main():
                     df = fetch_candles(INDEX_KEY)
                     fut = fetch_candles(fut_key) if fut_key else None
                     summary = eod_summary(df, fut)
+                    dtl = daytype_eod_line(df) if DAYTYPE_ENABLED else ""      # v9.15
+                    if dtl:
+                        summary += "\n\n" + dtl
                     drift_warn = None
                     if DRIFT_CHECK:                   # v9.10: live win rate of the VOLUME PRICE alert
                         try:
