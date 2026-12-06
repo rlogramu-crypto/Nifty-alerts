@@ -1,5 +1,8 @@
 """
-alert_logger.py - forward-test log for the Nifty scanner (use with nifty_scanner_v9_3.py).
+alert_logger.py - forward-test log for the Nifty scanner (use with nifty_scanner_upstox.py v9.15).
+
+v9.15: three extra columns day_type / vs_day_trend / vix, filled by the scanner (extra=...), and a tally split of WITH vs AGAINST the
+day trend. BASELINE now has the replay win rates of every live alert type. An older log file is rewritten with the new columns.
 
 What it does
   1. log_alert():   called by the scanner every time a live CALL/PUT alert is sent. Appends one row to that
@@ -26,20 +29,21 @@ Index points only: no spread, brokerage, STT or option decay. Subtract your own 
 import math
 import os
 
-import numpy as np
-import pandas as pd
-
 import glob
+
+import pandas as pd
 
 LOG_DIR = os.environ.get("ALERT_LOG_DIR", "alerts")      # one CSV per day: alerts/alerts_2026-11-19.csv
 HORIZON_MIN = 60
 RISK_PTS = 30
-BASELINE = {"OPENING BREAK": 60, "BREAKOUT": 67, "PULLBACK": 70}   # win % from the v9.1 replay; SWING has no comparable figure
+COST_PTS = float(os.environ.get("ALERT_COST_PTS", "3"))   # your own round-trip cost in INDEX points (a guess: set it from real charges)
+BASELINE = {"OPENING BREAK": 67, "BREAKOUT": 70, "PULLBACK": 62, "VOLUME PRICE": 60, "SWING": 56, "SR BOUNCE": 59, "RANGE BREAKOUT": 50}   # win % from the v9.13 / v9.14 replays (+30 before -30 in 60 min, no costs)
 
 COLS = ["date", "candle_time", "sent_at", "latency_s", "kinds", "signal", "entry", "stop", "target", "risk_pts",
         "ctx_for", "ctx_against",
         "fixed_result", "fixed_min", "fixed_ambig", "own_result", "own_min", "own_ambig",
-        "d1_result", "d2_result", "net60", "mfe60", "mae60", "nth_today", "losses_before"]
+        "d1_result", "d2_result", "net60", "mfe60", "mae60", "nth_today", "losses_before",
+        "day_type", "vs_day_trend", "vix"]
 
 
 def wilson(wins, n, z=1.96):
@@ -95,10 +99,12 @@ def levels_for(grp, price, d, risk_pts):
     entry = float(own["entry"]) if own else float(price)
     stop = float(own["stop"]) if own else entry - d * risk_pts
     risk = abs(entry - stop)
+    if risk < 1:                              # a stop at / next to the entry would resolve instantly: use the fixed distance
+        stop, risk = entry - d * risk_pts, float(risk_pts)
     return entry, stop, entry + d * risk, risk
 
 
-def log_alert(candle_time, sent_at, grp, d, price, risk_pts=RISK_PTS, pro=(), con=(), path=None):
+def log_alert(candle_time, sent_at, grp, d, price, risk_pts=RISK_PTS, pro=(), con=(), path=None, extra=None):
     """Append one live alert. d = +1 CALL / -1 PUT. Never raises into the scanner's loop (the caller wraps it too).
     Skips an exact duplicate (same day, candle, kinds and direction), e.g. after a restart."""
     path = path or day_path(f"{candle_time:%Y-%m-%d}")
@@ -111,6 +117,7 @@ def log_alert(candle_time, sent_at, grp, d, price, risk_pts=RISK_PTS, pro=(), co
                latency_s=f"{latency:.0f}", kinds=kinds, signal="CALL" if d > 0 else "PUT",
                entry=f"{entry:.2f}", stop=f"{stop:.2f}", target=f"{target:.2f}", risk_pts=f"{risk:.1f}",
                ctx_for="; ".join(pro), ctx_against="; ".join(con))
+    row.update({k: str(v) for k, v in (extra or {}).items() if k in COLS and v is not None})   # v9.15: day type, WITH / AGAINST, VIX
     cur = _read(path)
     if os.path.exists(path):                 # an older file with fewer columns: rewrite it with the current ones first
         with open(path, encoding="utf-8") as fh:
@@ -187,7 +194,7 @@ def tally(path=None, last_n=30):
     if log.empty:
         return ""
     out = [f"FORWARD TEST ({len(files)} day files in {LOG_DIR}/): {len(log)} resolved alerts, {log['date'].iloc[0]} to {log['date'].iloc[-1]}",
-           "Win = +30 before -30 within 60 min, index points, entry at the signal close. No costs."]
+           f"Win = +30 before -30 within 60 min, index points, entry at the signal close. No costs in the win rates; {log['date'].nunique()} distinct trading days."]
     kinds = sorted({k for ks in log["kinds"] for k in ks.split(" + ")})
     for kind in kinds + ["ALL"]:
         rows = log if kind == "ALL" else log[log["kinds"].apply(lambda s: kind in s.split(" + "))]
@@ -220,6 +227,18 @@ def tally(path=None, last_n=30):
             if len(lat):
                 out.append(f"  alert latency after candle close: median {lat.median():.0f}s, worst {lat.max():.0f}s "
                            "(before Telegram delivery and your own reaction)")
+            vs = rows["vs_day_trend"] if "vs_day_trend" in rows else pd.Series(dtype=str)
+            ww, nw, _ = _rate(rows[vs == "WITH"], "fixed_result")
+            wa, na, _ = _rate(rows[vs == "AGAINST"], "fixed_result")
+            if nw or na:
+                out.append(f"  WITH the day trend: {ww}/{nw} = {ww / nw:.0%}" if nw else "  WITH the day trend: none yet")
+                out[-1] += (f" | AGAINST: {wa}/{na} = {wa / na:.0%}" if na else " | AGAINST: none yet")
+                out[-1] += " (replay: PULLBACK 73% with, 56% against; 18 against alerts only)"
+            wa_, na_, _ = _rate(rows, "fixed_result")
+            if na_:
+                p_ = wa_ / na_
+                out.append(f"  expectancy: {p_ * RISK_PTS - (1 - p_) * RISK_PTS - COST_PTS:+.1f} pts/trade after an assumed {COST_PTS:g} pts cost "
+                           f"(break-even win rate {0.5 + COST_PTS / (2 * RISK_PTS):.0%}; index points, an option moves less and decays)")
             amb = int((rows["fixed_ambig"] == "1").sum())
             if amb:
                 out.append(f"  {amb} alerts touched both levels in one candle (counted as losses)")
