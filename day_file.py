@@ -11,9 +11,15 @@ CSV columns (one row per minute):
   open/high/low/close (Nifty), chg, fut_close, fut_vol, vol_x (vs prior 20 min avg),
   fut_vwap (running day VWAP), fut_vs_vwap, ema9/ema21/ema50, rsi14,
   vs_or_high / vs_or_low (points beyond the 15-min opening range),
-  indication, strong (BREAKOUT), fake, pullback, reverse, opening_break, swing = CALL/PUT on every minute the condition was true.
+  indication, strong (BREAKOUT), fake, pullback, reverse, opening_break, swing, volume_price, sr_bounce = CALL/PUT on every minute the condition was true.
   weak_trend = a rough trend score (never sent as an alert; it is ON for most of a trend day)
   (raw, before the 15-minute cooldown, so you will see runs of the same signal)
+
+v9.15 columns (added at the end):
+  vix_prev_close, vix_open, vix_close, vix_day_chg_pct = India VIX (daily values, the same on every row of the day; vix_prev_close is known at the
+      open, vix_open / vix_close / vix_day_chg_pct are only known later: do not use them to predict the same day).
+  first_hour_pts, day_type = filled from 10:15 onward only (blank before, so no look-ahead): open to the 10:15 close, and TREND UP / TREND DOWN
+      (first hour bigger than DAYTYPE_MIN_FH_PTS and futures on the same side of VWAP), SMALL FIRST HOUR, MIXED or BIG FIRST HOUR (no VWAP).
 
 OPEN INTEREST columns (added at the end, blank if Upstox has no OI for that minute):
   fut_oi, fut_oi_chg15 (change in futures OI over 15 minutes), oi_buildup = price move + OI move over 15 minutes:
@@ -43,8 +49,8 @@ from nifty_scanner_upstox import (CALL, IST, INDEX_KEY, INSTR_URL, OPENING_RANGE
 
 # ---------------------------------------------------------------- candle video
 VIDEO_KINDS = (("opening_break", "Opening break"), ("swing", "Swing"), ("strong", "Breakout"), ("fake", "Fake breakout"),
-               ("pullback", "Pullback"), ("reverse", "Trend reverse"))
-SHORT = {"Opening break": "OB", "Breakout": "BO", "Fake breakout": "FB", "Pullback": "PB", "Trend reverse": "TR", "Swing": "SW"}
+               ("pullback", "Pullback"), ("reverse", "Trend reverse"), ("sr_bounce", "SR bounce"))
+SHORT = {"Opening break": "OB", "Breakout": "BO", "Fake breakout": "FB", "Pullback": "PB", "Trend reverse": "TR", "Swing": "SW", "SR bounce": "SR"}
 VIDEO_COOLDOWN_MIN = 15
 VIDEO_LAST_ALERT = (15, 15)      # no alert marker after this time (use (13, 30) to match the old cutoff)
 
@@ -338,6 +344,66 @@ def add_option_oi(t: pd.DataFrame, day: str, contracts: pd.DataFrame = None, fet
     return t
 
 
+VIX_KEY = "NSE_INDEX|India VIX"
+try:
+    from nifty_scanner_upstox import DAYTYPE_MIN_FH_PTS, DAYTYPE_AT      # v9.15 settings, so the CSV uses the scanner's own rule
+except ImportError:
+    DAYTYPE_MIN_FH_PTS, DAYTYPE_AT = 91, (10, 15)
+
+
+def add_vix(t: pd.DataFrame, day: str) -> pd.DataFrame:
+    """India VIX: previous close (known at the open) plus the day's open, close and % change (known only afterwards)."""
+    headers = {"Accept": "application/json", "Authorization": f"Bearer {os.environ['UPSTOX_ACCESS_TOKEN']}"}
+    k = quote(VIX_KEY, safe="")
+    d0 = datetime.strptime(day, "%Y-%m-%d")
+    url = (f"https://api.upstox.com/v3/historical-candle/{k}/days/1/"
+           f"{(d0 + timedelta(days=1)).strftime('%Y-%m-%d')}/{(d0 - timedelta(days=10)).strftime('%Y-%m-%d')}")
+    r = requests.get(url, headers=headers, timeout=30)
+    r.raise_for_status()
+    rows = {str(c[0])[:10]: c for c in r.json().get("data", {}).get("candles", [])}   # [ts, o, h, l, c, ...]
+    prev = [x for x in sorted(rows) if x < day]
+    prev_close = float(rows[prev[-1]][4]) if prev else float("nan")
+    if day in rows:
+        v_open, v_close = float(rows[day][1]), float(rows[day][4])
+    else:                                                       # today, before the daily candle exists: use the 1-minute candles
+        r = requests.get(f"https://api.upstox.com/v3/historical-candle/intraday/{k}/minutes/1", headers=headers, timeout=30)
+        r.raise_for_status()
+        c = sorted(r.json().get("data", {}).get("candles", []), key=lambda x: x[0])
+        if not c:
+            raise ValueError("no India VIX candles")
+        v_open, v_close = float(c[0][1]), float(c[-1][4])
+    t["vix_prev_close"] = prev_close
+    t["vix_open"], t["vix_close"] = v_open, v_close
+    t["vix_day_chg_pct"] = (v_close / prev_close - 1) * 100 if prev_close == prev_close else float("nan")
+    return t
+
+
+def add_day_type(t: pd.DataFrame) -> pd.DataFrame:
+    """first_hour_pts and day_type from the DAYTYPE_AT row onward (blank before it: no look-ahead). Same rule as the scanner."""
+    mins = t.index.hour * 60 + t.index.minute
+    cut = DAYTYPE_AT[0] * 60 + DAYTYPE_AT[1]
+    sub = t[mins <= cut]
+    t["first_hour_pts"], t["day_type"] = float("nan"), ""
+    if len(sub) < OPENING_RANGE_MIN + 5:
+        return t
+    p = float(sub["close"].iloc[-1] - t["open"].iloc[0])
+    g = sub["fut_vs_vwap"].iloc[-1] if "fut_vs_vwap" in sub else float("nan")
+    d = 1 if p > 0 else -1 if p < 0 else 0
+    big = abs(p) > DAYTYPE_MIN_FH_PTS
+    if big and pd.notna(g) and d != 0 and (1 if g > 0 else -1) == d:
+        label = "TREND UP" if d > 0 else "TREND DOWN"
+    elif not big:
+        label = "SMALL FIRST HOUR"
+    elif pd.isna(g):
+        label = "BIG FIRST HOUR (no VWAP)"
+    else:
+        label = "MIXED"
+    late = mins >= cut
+    t.loc[late, "first_hour_pts"] = p
+    t.loc[late, "day_type"] = label
+    return t
+
+
 def fetch_day(key: str, day: str) -> pd.DataFrame:
     """1-minute candles for one date. Today comes from the intraday endpoint; earlier days
     come from the V3 historical endpoint (which only serves finished days)."""
@@ -391,7 +457,7 @@ def build_table(df: pd.DataFrame, fut) -> pd.DataFrame:
     t.loc[t.index[:OPENING_RANGE_MIN], ["vs_or_high", "vs_or_low"]] = float("nan")
     names = {"INDICATION": "indication", "BREAKOUT": "strong", "FAKE BREAKOUT": "fake", "PULLBACK": "pullback",
              "TREND REVERSE": "reverse", "OPENING BREAK": "opening_break", "SWING": "swing",
-             "VOLUME PRICE": "volume_price"}
+             "VOLUME PRICE": "volume_price", "SR BOUNCE": "sr_bounce"}
     cols = {k: [] for k in ["weak_trend"] + list(names.values())}
     for i in range(len(df)):
         d = df.iloc[: i + 1]
@@ -476,6 +542,16 @@ def main():
         oi_note += ", option OI + PCR added" if "pcr_near" in t and not had else ", option OI not found"
     except Exception as e:
         oi_note += f", option OI failed ({e})"
+    try:                                                        # day type uses only data up to the DAYTYPE_AT row
+        t = add_day_type(t)
+        oi_note += ", day type added"
+    except Exception as e:
+        oi_note += f", day type failed ({e})"
+    try:                                                        # VIX is extra: never block the CSV
+        t = add_vix(t, day)
+        oi_note += ", India VIX added"
+    except Exception as e:
+        oi_note += f", India VIX failed ({e})"
     path = f"nifty_{day}.csv"
     t.round(3).to_csv(path)
     send_document(path, f"Nifty 1-minute data {day} ({len(t)} rows, {fut_note}{oi_note})")
