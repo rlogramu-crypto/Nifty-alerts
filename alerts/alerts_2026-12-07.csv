@@ -1,0 +1,11 @@
+date,candle_time,sent_at,latency_s,kinds,signal,entry,stop,target,risk_pts,ctx_for,ctx_against,fixed_result,fixed_min,fixed_ambig,own_result,own_min,own_ambig,d1_result,d2_result,net60,mfe60,mae60,nth_today,losses_before,day_type,vs_day_trend,vix
+2026-12-07,09:36,09:37:24,25,OPENING BREAK,CALL,25789.90,25738.80,25841.00,51.1,,,,,,,,,,,,,,,,,,15.06
+2026-12-07,10:12,10:13:32,33,VOLUME PRICE,PUT,25727.25,25757.25,25697.25,30.0,vol+price,options,,,,,,,,,,,,,,,,15.06
+2026-12-07,10:46,10:47:20,20,SWING,PUT,25719.15,25775.35,25662.95,56.2,,options,,,,,,,,,,,,,,SMALL FIRST HOUR,,15.23
+2026-12-07,11:04,11:05:24,25,RANGE BREAKOUT,CALL,25774.65,25744.65,25804.65,30.0,flow,options,,,,,,,,,,,,,,SMALL FIRST HOUR,,15.23
+2026-12-07,11:18,11:19:25,25,VOLUME PRICE,CALL,25791.75,25761.75,25821.75,30.0,flow,options,,,,,,,,,,,,,,SMALL FIRST HOUR,,15.23
+2026-12-07,11:54,11:55:25,25,RANGE BREAKOUT,PUT,25738.95,25768.95,25708.95,30.0,flow,options,,,,,,,,,,,,,,SMALL FIRST HOUR,,15.23
+2026-12-07,11:56,11:57:28,29,VOLUME PRICE,PUT,25731.25,25761.25,25701.25,30.0,flow; vol+price,options,,,,,,,,,,,,,,SMALL FIRST HOUR,,15.23
+2026-12-07,12:17,12:18:08,8,VOLUME PRICE,PUT,25711.15,25741.15,25681.15,30.0,flow; vol+price,options,,,,,,,,,,,,,,SMALL FIRST HOUR,,15.23
+2026-12-07,12:53,12:54:25,25,PULLBACK,CALL,25769.15,25739.15,25799.15,30.0,,options,,,,,,,,,,,,,,SMALL FIRST HOUR,,15.23
+2026-12-07,13:19,13:20:08,8,RANGE BREAKOUT,PUT,25742.60,25772.60,25712.60,30.0,,,,,,,,,,,,,,,,SMALL FIRST HOUR,,15.23
