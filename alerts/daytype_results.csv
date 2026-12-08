@@ -1,3 +1,4 @@
 date,time,label,trend,first_hour_pts,vwap_gap,fut_oi_chg,vix_prev,vix_now,pcr_near,entry,stop,exit_pts
 2026-12-07,10:15,SMALL FIRST HOUR (low-conviction / choppy day likely),0,-19.8,-52.7,-14170,15.06,15.23,1.04,,,
 2026-12-07,10:15,SMALL FIRST HOUR (low-conviction / choppy day likely),0,-19.8,-52.7,-14170,15.06,15.05,0.94,,,
+2026-12-08,10:15,TREND UP,1,157.5,91.8,11895,14.96,14.1,1.09,26042.7,25874.0,
