@@ -705,7 +705,7 @@ def export_all(paper_dir=None):
         for label, dlog in [(dd, mlog[mlog["date"] == dd]) for dd in dates] + [("TOTAL", mlog)]:
             if dlog.empty:
                 continue
-            r = {"date": label, "mode": mode, "trades": int(len(dlog))}
+            r = {"date": label, "mode": mode, "trades": int((dlog["status"] == "DONE").sum())}      # finished trades only, same count as paper_summary.csv
             for v in VARIANTS:
                 net = pd.to_numeric(dlog[f"{v}_net"], errors="coerce").dropna()
                 real = pd.to_numeric(dlog[f"{v}_real_pnl_rs"], errors="coerce").dropna()
