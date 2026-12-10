@@ -2520,44 +2520,6 @@ def main():
                                     paper_trader.mark_report_sent(kind, period)
                         except Exception as e:
                             print(f"  paper summary CSV to Telegram failed: {e}")
-                    if alert_logger:                  # v9.3: fill in today's outcomes, add the forward-test tally
-                        try:
-                            alert_logger.resolve_day(df)
-                            tally = alert_logger.tally()
-                            if tally:
-                                summary += "\n\n" + tally
-                        except Exception as e:
-                            print(f"  forward-test summary failed: {e}")
-                    if paper_trader and PAPER_TRADING:        # v9.5: replay today's paper trades on the option candles
-                        try:
-                            paper_trader.resolve_day(fetch_candles, f"{df.index[-1]:%Y-%m-%d}")
-                            ptxt = paper_trader.tally()
-                            if ptxt:
-                                summary += "\n\n" + ptxt
-                        except Exception as e:
-                            print(f"  paper summary failed: {e}")
-                    print(summary)
-                    send_telegram(summary)
-                    if drift_warn:
-                        send_telegram(drift_warn)
-                    if paper_trader and PAPER_TRADING:
-                        try:
-                            send_telegram_file(paper_trader.day_path(f"{df.index[-1]:%Y-%m-%d}"),
-                                               f"Paper trades of {df.index[-1]:%Y-%m-%d} (simulated, no real orders)")
-                        except Exception as e:
-                            print(f"  paper CSV to Telegram failed: {e}")
-                        try:                          # v9.7: the premium trace of the day's paper trades
-                            send_telegram_file(paper_trader.trace_path(f"{df.index[-1]:%Y-%m-%d}"),
-                                               f"Premium trace of {df.index[-1]:%Y-%m-%d}: 1-minute option prices of each paper trade")
-                        except Exception as e:
-                            print(f"  premium trace to Telegram failed: {e}")
-                        try:                          # paper summary CSV: overall and per-day P&L per exit rule, with loss points and loss Rs
-                            paths = paper_trader.export_all()
-                            if paths:
-                                send_telegram_file(paths[1], "Paper summary: overall and per-day P&L per exit rule, with loss points and loss Rs")
-                                send_telegram_file(paths[2], "Paper daily P&L: one row per day, every exit rule side by side (win pts, loss pts, net, Rs, running total)")
-                        except Exception as e:
-                            print(f"  paper summary CSV to Telegram failed: {e}")
                     if alert_logger:                  # v9.3: the day's alerts CSV, with results, to Telegram too
                         try:
                             send_telegram_file(alert_logger.day_path(f"{df.index[-1]:%Y-%m-%d}"),
