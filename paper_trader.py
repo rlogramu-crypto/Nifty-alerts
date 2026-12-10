@@ -43,6 +43,7 @@ Simulation rules (kept conservative on purpose)
 Everything is in option-premium points, not index points.
 """
 import glob
+import json
 import math
 import os
 from datetime import datetime, timedelta, timezone
@@ -489,7 +490,7 @@ def rebuild_from_trace(paper_path, trace_path_):
 # ---------------------------------------------------------------- 3. summary
 def tally(paper_dir=None):
     """Text summary over all paper files (empty string if there is nothing yet)."""
-    files = sorted(glob.glob(os.path.join(paper_dir or PAPER_DIR, "paper_2*.csv")))      # not paper_summary.csv (written by export_all)
+    files = sorted(glob.glob(os.path.join(paper_dir or PAPER_DIR, "paper_*.csv")))
     frames = [_read(p) for p in files]
     log = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLS)
     if log.empty:
@@ -570,6 +571,93 @@ def tally(paper_dir=None):
 
 
 # ---------------------------------------------------------------- 4. export with negative points and losses
+def _metrics(sub, v):
+    """Wins, losses, points and Rs for ONE exit rule over the trades in sub (None when it has no finished trades)."""
+    net = pd.to_numeric(sub[f"{v}_net"], errors="coerce").dropna()
+    if net.empty:
+        return None
+    real = pd.to_numeric(sub[f"{v}_real_pnl_rs"], errors="coerce").dropna()
+    w, l = net[net > 0], net[net < 0]
+    return {"rule": v, "trades": len(net), "wins": len(w), "losses": len(l),
+            "win_pct": round(100 * (net > 0).mean(), 1), "winning_points": round(w.sum(), 2),
+            "losing_points": round(l.sum(), 2), "net_points": round(net.sum(), 2),
+            "avg_win_pts": round(w.mean(), 2) if len(w) else 0, "avg_loss_pts": round(l.mean(), 2) if len(l) else 0,
+            "pnl_rs": round(net.sum() * LOT_SIZE), "charges_rs": round(pd.to_numeric(sub[f"{v}_charges_rs"], errors="coerce").sum()),
+            "gross_profit_rs": round(real[real > 0].sum()), "gross_loss_rs": round(real[real < 0].sum()),
+            "real_pnl_rs": round(real.sum())}
+
+
+def _period_rows(log, key, ids):
+    """v9.18: one block per period (week or month) x mode x rule. key = column holding the period id; ids = the period ids, oldest first."""
+    rows = []
+    for pid in ids:
+        plog = log[log[key] == pid]
+        first, last = plog["date"].min(), plog["date"].max()
+        for mode in ("ALL", "OTM", "ATM"):
+            sub = plog if mode == "ALL" else plog[plog["mode"] == mode]
+            for v in VARIANTS:
+                m = _metrics(sub, v)
+                if m:
+                    rows.append({"period": pid, "from": first, "to": last, "mode": mode, **m})
+    return rows
+
+
+def _state_path(d=None):
+    return os.path.join(d or PAPER_DIR, "paper_reports_sent.json")
+
+
+def _state(d=None):
+    try:
+        with open(_state_path(d), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:                                                # noqa: BLE001 - no state yet
+        return {}
+
+
+def mark_report_sent(kind, period, paper_dir=None):
+    st = _state(paper_dir)
+    st[kind] = period
+    try:
+        with open(_state_path(paper_dir), "w", encoding="utf-8") as f:
+            json.dump(st, f)
+    except Exception as e:                                           # noqa: BLE001
+        print(f"  paper report state not saved: {e}")
+
+
+def due_reports(today, paper_dir=None):
+    """v9.18: the weekly and monthly summary CSVs that are due to be sent TODAY, as [(kind, period, path, caption)]. Call it after export_all().
+    Weekly: on the Friday (or, if that day was missed, at the next end of day) for the week that ended. Monthly: on the last weekday of the month
+    (or, if that day was missed, at the next end of day) for the month that ended. Each period is offered once; call mark_report_sent() after it is sent."""
+    d = paper_dir or PAPER_DIR
+    try:
+        log = pd.concat([_read(p) for p in glob.glob(os.path.join(d, "paper_2*.csv"))], ignore_index=True)
+        dts = pd.to_datetime(log["date"], errors="coerce").dropna()
+    except Exception:                                                # noqa: BLE001 - no paper files yet
+        return []
+    if dts.empty:
+        return []
+    st, out = _state(d), []
+    today = pd.Timestamp(today)
+    iso = today.isocalendar()
+    cw = f"{iso[0]}-W{iso[1]:02d}"
+    weeks = sorted({f"{x.isocalendar()[0]}-W{x.isocalendar()[1]:02d}" for x in dts})
+    due_w = cw if (today.weekday() >= 4 and cw in weeks) else next((w for w in reversed(weeks) if w < cw), "")
+    if due_w and due_w > st.get("weekly", ""):
+        out.append(("weekly", due_w, os.path.join(d, "paper_weekly.csv"),
+                    f"Paper WEEKLY summary ({due_w}): every week so far, per exit rule, with winning / losing points and Rs after charges"))
+    nxt = today + pd.Timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += pd.Timedelta(days=1)
+    cm = f"{today:%Y-%m}"
+    months = sorted({f"{x:%Y-%m}" for x in dts})
+    last_weekday_of_month = nxt.month != today.month
+    due_m = cm if (last_weekday_of_month and cm in months) else next((m for m in reversed(months) if m < cm), "")
+    if due_m and due_m > st.get("monthly", ""):
+        out.append(("monthly", due_m, os.path.join(d, "paper_monthly.csv"),
+                    f"Paper MONTHLY summary ({due_m}): every month so far, per exit rule, with winning / losing points and Rs after charges"))
+    return out
+
+
 def export_all(paper_dir=None):
     """Write two CSVs next to the day files (no network needed):
       all_paper_trades.csv : every trade of every day. For each rule: net points (NEGATIVE on a loss), pnl_rs (points x lot,
@@ -577,7 +665,11 @@ def export_all(paper_dir=None):
                              Old day files that lack these columns are filled in from their entry / exit / net values.
       paper_summary.csv    : per rule, per OTM / ATM mode, first for ALL days (date = ALL) and then for each day: wins, losses, winning points, LOSING points (negative),
                              net points, Rs after slippage, charges, Rs after charges, gross profit and gross loss in Rs.
-    Returns (trades path, summary path), or None if there are no paper files."""
+      paper_daily.csv      : (v9.17) ONE ROW PER DAY (and mode), then a TOTAL row, with for EVERY rule: winning points, LOSING points, net points,
+                             gross profit Rs, gross loss Rs, Rs after charges and the running (cumulative) Rs after charges.
+    paper_weekly.csv / paper_monthly.csv : (v9.18) the same numbers per ISO week and per calendar month (period, from, to, mode, rule, ...).
+                             due_reports() says when each is due to be sent (weekly on Friday, monthly on the last weekday of the month).
+    Returns (trades path, summary path, daily path, weekly path, monthly path), or None if there are no paper files."""
     d = paper_dir or PAPER_DIR
     files = sorted(glob.glob(os.path.join(d, "paper_2*.csv")))
     if not files:
@@ -601,24 +693,43 @@ def export_all(paper_dir=None):
         for mode in ("ALL", "OTM", "ATM"):
             sub = dlog if mode == "ALL" else dlog[dlog["mode"] == mode]
             for v in VARIANTS:
-                net = pd.to_numeric(sub[f"{v}_net"], errors="coerce").dropna()
-                if net.empty:
-                    continue
-                real = pd.to_numeric(sub[f"{v}_real_pnl_rs"], errors="coerce").dropna()
-                w, l = net[net > 0], net[net < 0]
-                rows.append({"date": label, "mode": mode, "rule": v, "trades": len(net), "wins": len(w), "losses": len(l),
-                             "win_pct": round(100 * (net > 0).mean(), 1), "winning_points": round(w.sum(), 2),
-                             "losing_points": round(l.sum(), 2), "net_points": round(net.sum(), 2),
-                             "avg_win_pts": round(w.mean(), 2) if len(w) else 0, "avg_loss_pts": round(l.mean(), 2) if len(l) else 0,
-                             "pnl_rs": round(net.sum() * LOT_SIZE), "charges_rs": round(pd.to_numeric(sub[f"{v}_charges_rs"], errors="coerce").sum()),
-                             "gross_profit_rs": round(real[real > 0].sum()), "gross_loss_rs": round(real[real < 0].sum()),
-                             "real_pnl_rs": round(real.sum())})
+                m = _metrics(sub, v)
+                if m:
+                    rows.append({"date": label, "mode": mode, **m})
     pd.DataFrame(rows).to_csv(spath, index=False)
-    return tpath, spath
+    dpath = os.path.join(d, "paper_daily.csv")            # v9.17: daily profit and loss for every rule side by side
+    drows = []
+    dates = sorted(x for x in log["date"].unique() if x)
+    for mode in [m for m in ("OTM", "ATM") if (log["mode"] == m).any()]:
+        mlog, cum = log[log["mode"] == mode], {v: 0.0 for v in VARIANTS}
+        for label, dlog in [(dd, mlog[mlog["date"] == dd]) for dd in dates] + [("TOTAL", mlog)]:
+            if dlog.empty:
+                continue
+            r = {"date": label, "mode": mode, "trades": int(len(dlog))}
+            for v in VARIANTS:
+                net = pd.to_numeric(dlog[f"{v}_net"], errors="coerce").dropna()
+                real = pd.to_numeric(dlog[f"{v}_real_pnl_rs"], errors="coerce").dropna()
+                r[f"{v}_win_pts"] = round(net[net > 0].sum(), 2)
+                r[f"{v}_loss_pts"] = round(net[net < 0].sum(), 2)
+                r[f"{v}_net_pts"] = round(net.sum(), 2)
+                r[f"{v}_gross_profit_rs"] = round(real[real > 0].sum())
+                r[f"{v}_gross_loss_rs"] = round(real[real < 0].sum())
+                r[f"{v}_real_pnl_rs"] = round(real.sum())
+                if label != "TOTAL":
+                    cum[v] += real.sum()
+                r[f"{v}_cum_rs"] = round(cum[v])
+            drows.append(r)
+    pd.DataFrame(drows).to_csv(dpath, index=False)
+    log["_wk"] = [f"{x.isocalendar()[0]}-W{x.isocalendar()[1]:02d}" if pd.notna(x) else "" for x in pd.to_datetime(log["date"], errors="coerce")]
+    log["_mo"] = [f"{x:%Y-%m}" if pd.notna(x) else "" for x in pd.to_datetime(log["date"], errors="coerce")]
+    wpath, mpath = os.path.join(d, "paper_weekly.csv"), os.path.join(d, "paper_monthly.csv")        # v9.18: weekly and monthly summaries
+    pd.DataFrame(_period_rows(log, "_wk", sorted(x for x in log["_wk"].unique() if x))).to_csv(wpath, index=False)
+    pd.DataFrame(_period_rows(log, "_mo", sorted(x for x in log["_mo"].unique() if x))).to_csv(mpath, index=False)
+    return tpath, spath, dpath, wpath, mpath
 
 
 if __name__ == "__main__":      # python paper_trader.py  -> print the summary of the paper files
     print(tally() or "No paper trades yet.")
-    paths = export_all()                                  # also writes all_paper_trades.csv and paper_summary.csv
+    paths = export_all()                                  # also writes all_paper_trades.csv, paper_summary.csv and paper_daily.csv
     if paths:
         print("\nwrote " + " and ".join(paths))
