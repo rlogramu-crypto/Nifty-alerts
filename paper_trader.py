@@ -69,14 +69,18 @@ EXCHANGE_TXN = 0.000495           # NSE options, % of premium, both sides (Upsto
 SEBI_FEE = 10 / 1e7               # Rs 10 per crore
 STAMP_ON_BUY = 0.00003            # 0.003% of the premium bought
 GST = 0.18                        # on brokerage + exchange charge + SEBI fee
-VARIANTS = ("fixed", "ladder", "wide6", "wide8")
+VARIANTS = ("fixed", "ladder", "wide6", "wide8", "vol2")
 RULES = {                                                  # option points for an option priced about 20-25
     "fixed": dict(stop=3.0, target=10.0),
     "ladder": dict(stop=3.0, target=10.0, ladder=True),
     "wide6": dict(stop=6.0, target=15.0),
     "wide8": dict(stop=8.0, target=20.0),
+    # v9.19 vol2: volatility-scaled stop. Stop = the larger of 6 (x scale) and vol_k x the average high-low range of the 3 one-minute option
+    # candles BEFORE the entry candle (all known at entry); target = target_mult x stop. On 131 traced paper trades the old 6/15 rule lost
+    # Rs 13,977 and this one made Rs +33,598 (instant stop-outs 27 -> 7), but two big trend days made most of it: forward-test before trusting it.
+    "vol2": dict(stop=6.0, vol_k=2.0, target_mult=2.5),
 }
-LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20"}
+LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20", "vol2": "vol2 (stop = max(6, 2 x recent 1-min range), target 2.5 x stop)"}
 ATM_TOO = os.environ.get("PAPER_ATM", "on").lower() not in ("off", "0", "no")
 OTM_TOO = os.environ.get("PAPER_OTM", "off").lower() not in ("off", "0", "no")   # 20-25 priced option lost on every rule in the first 4 days: OFF by default (PAPER_OTM=on brings it back)
 # v9.16: optional entry guard. PAPER_JUMP_MAX=10 skips a paper trade (status SKIPPED JUMP; the ALERT is still sent) when the option's premium
@@ -119,6 +123,24 @@ def _read(path):
 TRACE_BEFORE_MIN = 10                                      # minutes of premium history saved before the alert
 TRACE_COLS = ["date", "alert_time", "mode", "signal", "opt_type", "strike", "time", "open", "high", "low", "close", "volume",
               "after_entry"]
+
+
+def day_summary_text(day, paper_dir=None):
+    """Totals of ONE day's paper file, as text for the Telegram caption: Strategy / Wins / Losses / Net P&L (Rs after charges), all modes together."""
+    log = _read(day_path(day, paper_dir))
+    log = log[log["status"] == "DONE"]
+    if log.empty:
+        return ""
+    en = pd.to_numeric(log["entry"], errors="coerce")
+    lines = [f"Totals ({len(log)} trades, real P&L after charges):"]
+    for v in VARIANTS:
+        net = pd.to_numeric(log[f"{v}_net"], errors="coerce")
+        ex = pd.to_numeric(log[f"{v}_exit"], errors="coerce")
+        chg = pd.Series([charges_rs(e, x) if pd.notna(e) and pd.notna(x) else 0.0 for e, x in zip(en, ex)], index=log.index)
+        real = int((net.fillna(0) * LOT_SIZE - chg).round(0).sum())
+        lines.append(f"{v.capitalize() if v in ('fixed', 'ladder') else v}: {int((net > 0).sum())} wins / {int((net < 0).sum())} losses, "
+                     f"{'+' if real >= 0 else '-'}Rs {abs(real):,}")
+    return "\n".join(lines)
 
 
 def trace_path(day, paper_dir=None):
@@ -289,8 +311,8 @@ def open_pending(fetch_rows, now=None, fetch_candles=None):
         for r in made:
             if r["status"] == "OPEN":
                 x = float(r["scale"])
-                rules = "3/10, ladder, 6/15, 8/20" if x == 1.0 else \
-                    f"{3 * x:.0f}/{10 * x:.0f}, ladder, {6 * x:.0f}/{15 * x:.0f}, {8 * x:.0f}/{20 * x:.0f} (x{x:.1f}, delta {r['delta'] or '?'})"
+                rules = "3/10, ladder, 6/15, 8/20, vol2 (volatility stop)" if x == 1.0 else \
+                    f"{3 * x:.0f}/{10 * x:.0f}, ladder, {6 * x:.0f}/{15 * x:.0f}, {8 * x:.0f}/{20 * x:.0f}, vol2 (volatility stop) (x{x:.1f}, delta {r['delta'] or '?'})"
                 lines.append(f"{r['mode']}: BUY {r['strike']} {r['opt_type']} ({r['expiry']}), chain price {r['chain_ltp']} "
                              f"(bid {r['bid'] or '-'} / ask {r['ask'] or '-'}). Stop/target: {rules}")
             else:
@@ -326,13 +348,18 @@ def ladder_levels(entry, best, sl_pts=None, target_pts=None, first_trigger=None,
     return entry + first_above + k * step, entry + target_pts + k * step
 
 
-def simulate(c, variant, scale=1.0, exit_at=None):
+def simulate(c, variant, scale=1.0, exit_at=None, pre_range=0.0):
     """c: 1-minute candles (Open/High/Low/Close, index = time) starting with the entry candle.
     variant: one of VARIANTS. scale multiplies every distance (1 for the 20-25 option, delta/0.3 for the ATM option).
+    pre_range: average high-low of the 3 candles before the entry candle (only the vol2 rule uses it).
     Returns dict(reason, exit, minutes). Prices are the exit level before slippage."""
     rule = RULES[variant]
     sl_pts, lad = rule["stop"] * scale, bool(rule.get("ladder"))
-    target_pts = None if rule.get("target") is None else rule["target"] * scale     # None = no target (v9.14)
+    if rule.get("vol_k"):                                        # v9.19: volatility-scaled stop and target
+        sl_pts = max(sl_pts, rule["vol_k"] * float(pre_range or 0.0))
+        target_pts = rule["target_mult"] * sl_pts
+    else:
+        target_pts = None if rule.get("target") is None else rule["target"] * scale     # None = no target (v9.14)
     trail_d = None if rule.get("trail") is None else rule["trail"] * scale
     trail_start = rule.get("trail_start", 0.0) * scale
     max_min = rule.get("max_min")                                # time exit: at the open of the first candle this many minutes after entry
@@ -403,12 +430,21 @@ def _result(net):
     return "WIN" if net > 0 else "LOSS" if net < 0 else "FLAT"
 
 
-def _apply_variants(log, idx, after, scale):
+def pre_entry_range(cdl, first_ts, n=3):
+    """Average high-low of the n one-minute candles before the entry candle (0.0 when there are none). Used by the vol2 stop."""
+    try:
+        pre = cdl[cdl.index < first_ts].tail(n)
+        return float((pre["High"] - pre["Low"]).mean()) if len(pre) else 0.0
+    except Exception:                                            # noqa: BLE001 - falls back to the plain 6-point stop
+        return 0.0
+
+
+def _apply_variants(log, idx, after, scale, pre_range=0.0):
     """Replay the four rules on the candles `after` (first candle = entry) and write every result column of row idx."""
     entry = float(after["Open"].iloc[0])
     moves_text = ""
     for v in VARIANTS:
-        res = simulate(after, v, scale)
+        res = simulate(after, v, scale, pre_range=pre_range)
         net = res["exit"] - entry - 2 * SLIPPAGE_PTS
         pnl = net * LOT_SIZE
         chg = charges_rs(entry, res["exit"])
@@ -452,7 +488,7 @@ def resolve_day(fetch_candles, day, path=None):
         w = after.iloc[:60]
         log.loc[idx, ["mfe60", "mae60"]] = [f"{max(0.0, w['High'].max() - entry):.2f}", f"{max(0.0, entry - w['Low'].min()):.2f}"]
         log.loc[idx, "pre_jump_pct"] = pre_jump_pct(cdl, after.index[0], entry)
-        _apply_variants(log, idx, after, _num(r["scale"]) or 1.0)
+        _apply_variants(log, idx, after, _num(r["scale"]) or 1.0, pre_entry_range(cdl, after.index[0]))
         log.loc[idx, ["status", "note"]] = ["DONE", log.loc[idx, "note"] if log.loc[idx, "status"] == "OPEN" else "resolved on retry"]
         n_done += 1
     log.to_csv(path, index=False)
@@ -479,7 +515,7 @@ def rebuild_from_trace(paper_path, trace_path_):
             continue
         old = {v: _num(r[f"{v}_net"]) for v in VARIANTS}
         log.loc[idx, "pre_jump_pct"] = pre_jump_pct(cdl, after.index[0], float(after["Open"].iloc[0]))
-        _apply_variants(log, idx, after, _num(r["scale"]) or 1.0)
+        _apply_variants(log, idx, after, _num(r["scale"]) or 1.0, pre_entry_range(cdl, after.index[0]))
         rebuilt += 1
         if any(old[v] is not None and abs(old[v] - float(log.loc[idx, f"{v}_net"])) > 0.011 for v in VARIANTS):
             changed += 1
