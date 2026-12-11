@@ -52,6 +52,13 @@ VIDEO_KINDS = (("opening_break", "Opening break"), ("swing", "Swing"), ("strong"
                ("pullback", "Pullback"), ("reverse", "Trend reverse"), ("sr_bounce", "SR bounce"))
 SHORT = {"Opening break": "OB", "Breakout": "BO", "Fake breakout": "FB", "Pullback": "PB", "Trend reverse": "TR", "Swing": "SW", "SR bounce": "SR"}
 VIDEO_COOLDOWN_MIN = 15
+VIDEO_STEP = 1          # candles drawn per frame: 1 = every candle (was 2, so the video is about twice as long)
+VIDEO_FPS = 12          # frames per second (lower = slower and longer)
+VIDEO_HOLD_SEC = 3.0    # seconds the video freezes at each alert (was 1.8)
+VIDEO_EXIT_HOLD_SEC = 2.0   # seconds the video freezes at each paper-trade EXIT
+VIDEO_EXIT_RULES = ("fixed", "ladder", "wide6", "wide8", "vol2")   # exit rules marked on the video (remove names to declutter)
+RULE_LETTER = {"fixed": "F", "ladder": "L", "wide6": "6", "wide8": "8", "vol2": "V"}
+VIDEO_END_SEC = 6       # seconds the final day-summary frame stays on screen (was 4)
 VIDEO_LAST_ALERT = (15, 15)      # no alert marker after this time (use (13, 30) to match the old cutoff)
 
 
@@ -75,7 +82,37 @@ def csv_alert_events(df):
     return sorted(out)
 
 
-def make_candle_video(src, path="day_candles.mp4", events=None, step=2, fps=12, hold_sec=1.8):
+def paper_exit_events(df, paper=None):
+    """Exit points of the day's PAPER trades, read from alerts/paper_YYYY-MM-DD.csv (folder from ALERT_LOG_DIR, like paper_trader.py).
+    One event per trade and exit minute: {i: candle row, entry_time, signal, mode, rules: [(rule, 'TP' or 'SL', net points)]}. [] when there is no paper file."""
+    try:
+        day = f"{df.index[0]:%Y-%m-%d}"
+        path = paper or os.path.join(os.environ.get("ALERT_LOG_DIR", "alerts"), f"paper_{day}.csv")
+        if not os.path.exists(path):
+            return []
+        p = pd.read_csv(path, dtype=str, keep_default_na=False)
+        pos = {f"{t:%H:%M}": i for i, t in enumerate(df.index)}
+        out = {}
+        for n_, r in p.iterrows():
+            if r.get("status", "") != "DONE":
+                continue
+            for v in VIDEO_EXIT_RULES:
+                et = r.get(f"{v}_exit_time", "")
+                net = pd.to_numeric(r.get(f"{v}_net", ""), errors="coerce")
+                if et not in pos or pd.isna(net):
+                    continue
+                why = r.get(f"{v}_reason", "").upper()
+                tag = "TP" if "TARGET" in why else ("TS" if "LADDER" in why else "SL")      # TS = ladder trailing stop
+                e = out.setdefault((pos[et], n_), {"i": pos[et], "entry_time": r.get("entry_time", ""), "signal": r.get("signal", ""),
+                                                   "mode": r.get("mode", "") or "OTM", "rules": []})
+                e["rules"].append((v, tag, float(net)))
+        return sorted(out.values(), key=lambda e: e["i"])
+    except Exception as ex_:                                   # noqa: BLE001 - exits are extra: never block the video
+        print(f"  paper exits not added to the video: {ex_}")
+        return []
+
+
+def make_candle_video(src, path="day_candles.mp4", events=None, step=VIDEO_STEP, fps=VIDEO_FPS, hold_sec=VIDEO_HOLD_SEC):
     """Candle replay: price + EMA9/21 + opening range + volume panel. Each alert freezes the video for hold_sec
     with a banner that spells it out. src = CSV path or the day DataFrame."""
     import matplotlib
@@ -88,6 +125,7 @@ def make_candle_video(src, path="day_candles.mp4", events=None, step=2, fps=12, 
         df = df.set_index("Time")
     df = df.sort_index()
     ev = csv_alert_events(df) if events is None else events
+    px = paper_exit_events(df)                 # exit points of the paper trades
     o, h, l, c = (df[k].values for k in ("open", "high", "low", "close"))
     n = len(df)
     has_vol = "fut_vol" in df and df["fut_vol"].notna().any()
@@ -108,16 +146,20 @@ def make_candle_video(src, path="day_candles.mp4", events=None, step=2, fps=12, 
         for m, (i, _, _) in enumerate(ev):
             if k - step < i <= k:
                 seq += [(k, m)] * int(fps * hold_sec)
-    seq += [(n - 1, "end")] * int(fps * 4)
+        for xm, e_ in enumerate(px):
+            if k - step < e_["i"] <= k:
+                seq += [(k, ("x", xm))] * int(fps * VIDEO_EXIT_HOLD_SEC)
+    seq += [(n - 1, "end")] * int(fps * VIDEO_END_SEC)
     fig = plt.figure(figsize=(7.2, 8.0), dpi=120)
     fig.patch.set_facecolor(bg)
     gs = fig.add_gridspec(2 if has_vol else 1, 1, height_ratios=[4, 1] if has_vol else [1], hspace=0.06,
-                          left=0.08, right=0.97, top=0.95, bottom=0.075)
+                          left=0.08, right=0.97, top=0.95, bottom=0.09)
     ax = fig.add_subplot(gs[0])
     axv = fig.add_subplot(gs[1], sharex=ax) if has_vol else None
     span = h.max() - l.min()
 
-    fig.text(0.01, 0.01, "OB opening break   BO breakout   PB pullback   TR trend reverse   FB fake breakout   SW swing   "
+    fig.text(0.01, 0.026, "X = paper exit: F fixed, L ladder, 6 wide6, 8 wide8, V vol2   TP target, SL stop, TS ladder trail", color=mut, fontsize=6.5)
+    fig.text(0.01, 0.006, "OB opening break   BO breakout   PB pullback   TR trend reverse   FB fake breakout   SW swing   "
              "white = EMA9, amber = EMA21, blue = VWAP", color=mut, fontsize=6.5)
 
     def style(a_):
@@ -157,9 +199,24 @@ def make_candle_video(src, path="day_candles.mp4", events=None, step=2, fps=12, 
                     va="top" if call else "bottom")
             if m == n_ev:                      # the alert being explained right now: ring + banner
                 ax.plot(i, c[i], "o", mfc="none", mec=ink, ms=20, mew=1.8)
+        for xn, e_ in enumerate(px):                 # paper-trade EXIT points: X on the candle + one tag per rule (TP = target, SL = stop)
+            if e_["i"] > k:
+                continue
+            i = e_["i"]
+            ax.plot(i, c[i], "X", color=ink, ms=8, mec=bg, mew=0.8, zorder=5)
+            for q, (v, tag, net) in enumerate(e_["rules"]):
+                ax.text(i + 1.2, c[i] + (1.5 - q) * 0.024 * span, f"{RULE_LETTER.get(v, v[:2])} {tag} {net:+.0f}", color=up if net > 0 else dn,
+                        fontsize=6.5, ha="left", va="center", fontweight="bold", bbox=dict(facecolor=bg, edgecolor="none", alpha=0.75, pad=0.8))
+            if m == ("x", xn):
+                ax.plot(i, c[i], "o", mfc="none", mec=ink, ms=20, mew=1.8)
         shown = [(i, lb, sg) for i, lb, sg in ev if i <= k]
         if m == "end":
             msg = f"DAY END   {c[-1] - o[0]:+,.0f} pts   alerts marked: {len(ev)}\nOpen {o[0]:,.1f}   High {h.max():,.1f}   Low {l.min():,.1f}   Close {c[-1]:,.1f}"
+            colr = ink
+        elif isinstance(m, tuple):                 # a paper-trade exit being explained
+            e_ = px[m[1]]
+            msg = (f"EXIT {df.index[e_['i']]:%H:%M}   {e_['signal']} trade entered {e_['entry_time']} ({e_['mode']})\n"
+                   + "   ".join(f"{v} {tag} {net:+.1f}" for v, tag, net in e_["rules"]) + "  pts")
             colr = ink
         elif isinstance(m, int):
             i, lb, sg = ev[m]
@@ -225,7 +282,7 @@ def send_day_video(table, day, note=""):
         with open(path, "rb") as fh:
             r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendVideo",
                               data={"chat_id": TG_CHAT_ID, "supports_streaming": "true",
-                                    "caption": f"Nifty candle replay {day}. Video freezes at each alert. Markers = CSV signal flags, 15 min cooldown. {note}"[:1000]},
+                                    "caption": f"Nifty candle replay {day}. Video freezes at each alert and at each paper-trade exit (X: TP target / SL stop / TS ladder trail, points). Alert markers = CSV signal flags, 15 min cooldown. {note}"[:1000]},
                               files={"video": fh}, timeout=180)
         if not r.ok:
             print(f"Telegram video error {r.status_code}: {r.text}")
