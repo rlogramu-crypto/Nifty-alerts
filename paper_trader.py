@@ -1,5 +1,5 @@
 """
-paper_trader.py (v9.16: optional entry guard PAPER_JUMP_MAX; v9.15: logs the premium jump before entry, separates the day before expiry) - PAPER (simulated) option trades for every live alert. Places NO orders, needs no static IP.
+paper_trader.py (v9.20: new variants tpb = TREND PULLBACK exit in option points and hold90 = no stop / no target, 90 minutes; v9.16: optional entry guard PAPER_JUMP_MAX; v9.15: logs the premium jump before entry, separates the day before expiry) - PAPER (simulated) option trades for every live alert. Places NO orders, needs no static IP.
 
 How it works
   1. When the scanner sends a CALL / PUT alert (any live kind, SWING included), queue_signal() notes it. Right AFTER the
@@ -69,7 +69,7 @@ EXCHANGE_TXN = 0.000495           # NSE options, % of premium, both sides (Upsto
 SEBI_FEE = 10 / 1e7               # Rs 10 per crore
 STAMP_ON_BUY = 0.00003            # 0.003% of the premium bought
 GST = 0.18                        # on brokerage + exchange charge + SEBI fee
-VARIANTS = ("fixed", "ladder", "wide6", "wide8", "vol2")
+VARIANTS = ("fixed", "ladder", "wide6", "wide8", "vol2", "tpb", "hold90")
 RULES = {                                                  # option points for an option priced about 20-25
     "fixed": dict(stop=3.0, target=10.0),
     "ladder": dict(stop=3.0, target=10.0, ladder=True),
@@ -79,8 +79,14 @@ RULES = {                                                  # option points for a
     # candles BEFORE the entry candle (all known at entry); target = target_mult x stop. On 131 traced paper trades the old 6/15 rule lost
     # Rs 13,977 and this one made Rs +33,598 (instant stop-outs 27 -> 7), but two big trend days made most of it: forward-test before trusting it.
     "vol2": dict(stop=6.0, vol_k=2.0, target_mult=2.5),
+    # v9.20 tpb: the TREND PULLBACK exit written in option points. The scanner's idea is stop 25 / target 40 INDEX points with a 90-minute time exit.
+    # An ATM option moves about 0.55 points per index point (measured on the premium traces; delta / 0.3 = scale), so 25 x 0.3 = 7.5 and 40 x 0.3 = 12
+    # (x scale) are the same distances in index points. Replayed for EVERY paper trade so the rule can also be judged on the other alert types.
+    "tpb": dict(stop=7.5, target=12.0, max_min=90),
+    # v9.20 hold90: no stop, no target, exit 90 minutes after entry (or 15:15). Modelled on 50 TREND PULLBACK signals it looked best but with large single losses.
+    "hold90": dict(stop=999.0, max_min=90),
 }
-LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20", "vol2": "vol2 (stop = max(6, 2 x recent 1-min range), target 2.5 x stop)"}
+LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20", "vol2": "vol2 (stop = max(6, 2 x recent 1-min range), target 2.5 x stop)", "tpb": "tpb (index 25 stop / 40 target = option 7.5 / 12 x scale, 90 min)", "hold90": "hold90 (no stop, no target, exit after 90 min)"}
 ATM_TOO = os.environ.get("PAPER_ATM", "on").lower() not in ("off", "0", "no")
 OTM_TOO = os.environ.get("PAPER_OTM", "off").lower() not in ("off", "0", "no")   # 20-25 priced option lost on every rule in the first 4 days: OFF by default (PAPER_OTM=on brings it back)
 # v9.16: optional entry guard. PAPER_JUMP_MAX=10 skips a paper trade (status SKIPPED JUMP; the ALERT is still sent) when the option's premium
@@ -311,8 +317,8 @@ def open_pending(fetch_rows, now=None, fetch_candles=None):
         for r in made:
             if r["status"] == "OPEN":
                 x = float(r["scale"])
-                rules = "3/10, ladder, 6/15, 8/20, vol2 (volatility stop)" if x == 1.0 else \
-                    f"{3 * x:.0f}/{10 * x:.0f}, ladder, {6 * x:.0f}/{15 * x:.0f}, {8 * x:.0f}/{20 * x:.0f}, vol2 (volatility stop) (x{x:.1f}, delta {r['delta'] or '?'})"
+                rules = "3/10, ladder, 6/15, 8/20, vol2 (volatility stop), tpb 7.5/12 90m, hold90" if x == 1.0 else \
+                    f"{3 * x:.0f}/{10 * x:.0f}, ladder, {6 * x:.0f}/{15 * x:.0f}, {8 * x:.0f}/{20 * x:.0f}, vol2 (volatility stop), tpb {7.5 * x:.0f}/{12 * x:.0f} 90m, hold90 (x{x:.1f}, delta {r['delta'] or '?'})"
                 lines.append(f"{r['mode']}: BUY {r['strike']} {r['opt_type']} ({r['expiry']}), chain price {r['chain_ltp']} "
                              f"(bid {r['bid'] or '-'} / ask {r['ask'] or '-'}). Stop/target: {rules}")
             else:
