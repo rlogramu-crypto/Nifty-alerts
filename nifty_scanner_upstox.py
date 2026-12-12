@@ -1,6 +1,15 @@
 """
-Nifty 50 multi-signal scanner v9.15 (Upstox) -> Telegram alerts. Places NO orders.
+Nifty 50 multi-signal scanner v9.18 (Upstox) -> Telegram alerts. Places NO orders.
 Educational tool only. Not financial advice.
+
+v9.18 change: NEW live alert TREND PULLBACK (paper-trade it first; TPB_ENABLED = False turns it off).
+On a TREND day (the 10:15 DAY TYPE rule: first hour bigger than DAYTYPE_MIN_FH_PTS AND futures on the same side of VWAP) a pullback to EMA21 that
+closes back in the trend direction is sent as a CALL / PUT idea, 10:30 to 14:00, one idea at a time (TPB_COOLDOWN_MIN). Needs EMA21 vs EMA50 and
+futures vs VWAP on the trend side. Stop idea 25 pts, target idea 40 pts, time exit idea 90 min (ATM option moves roughly half of that).
+Replay of 47 days (1 Oct - 11 Dec 2026), next-candle entry, 2 pts cost, one position at a time: 50 trades, 52% hit +40 before -25 (90 min),
++6.8 pts a trade; other exits (30/30/60: 67%, +8.0 on 61) were also positive. The same trigger on NON-trend days: 42% won, about 0 a trade, so the
+day-type filter is what matters. Weak points: only 24 trend days, the top 3 days gave most of the profit, max drawdown about 220 pts, no option
+premiums in the test. Chosen on the same data it was measured on: expect less live. TPB is not chop-filtered and not flip-blocked (as tested).
 
 v9.15 change (DAY TYPE, VWAP combine rule, India VIX, option / OI context; tested on the 38 days 1 Oct - 27 Nov 2026, no costs):
 (1) DAY TYPE message at 10:15: first-hour move (open to the 10:15 close) and futures-vs-VWAP side. TREND UP / DOWN = first hour bigger than
@@ -15,6 +24,10 @@ threshold was the median of the same days, so expect less live. DAYTREND_ALERT =
 (5) Futures OI at 10:15 (rising / falling over 15 candles) and the option line (PCR, OI walls, IV) are added to the DAY TYPE message. Rising OI days were bigger
 (313 vs 113 pts avg) but that is only 9 days with option data: information, not a filter. (6) DAY TREND CHANGE (information only): "DAY TREND WEAKENING" when a trend day's price is back through the day open for DAYTREND_FLIP_HOLD candles, and
 "DAY TREND REVERSED" when the other side then meets the trend rule. Not a trade idea and not paper-traded: following the reversal lost in the 38 days.
+(10) v9.17 S/R CHECK line on every CALL / PUT alert: the nearest opposing support / resistance now also includes the India VIX 1-sigma day range (SR_USE_VIX), and is read together with futures OI, PCR and the option OI walls. SR_ROOM_MODE = "tag" (default) only labels; "block" holds back WEAK alerts and saves them to alerts/sr_heldback.csv.
+(8) v9.16 NEW live alert NR BREAKOUT (narrow-range day): when yesterday's range was among the NR_RANK smallest of the last NR_LOOKBACK sessions, the FIRST 5-minute close beyond the
+09:15-09:29 range (09:30-11:30) is sent as a CALL / PUT idea (once a day, paper-traded). NOT back-tested: judge it on paper first. (9) v9.16 BREAKOUT now needs futures open interest
+NOT falling over the last OI_WINDOW candles (BREAKOUT_OI_CONFIRM = False turns it off; no OI data = allowed). Held-back alerts are printed in the log.
 (7) NEW live alert RANGE BREAKOUT (chart pattern, all days): the last six 5-minute bars (30 minutes) fit inside RB_MAX_RANGE (60) points and the
 5-minute bar that just closed finishes above their high (CALL) or below their low (PUT). 10:16-14:00, one alert per 30 minutes. 38-day test, ATM option,
 stop 15 / target 30 / 45-minute hold, costs included: 128 trades, 45% won, +Rs 8,675, only Rs 68 a trade. WITH the day trend 53% won (43 trades, +Rs 6,555), on days
@@ -219,6 +232,7 @@ Env vars: UPSTOX_ACCESS_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 """
 import gzip
 import json
+import math
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -238,7 +252,7 @@ except ImportError:
     paper_trader = None
 PAPER_TRADING = True             # v9.6: simulate an option trade for every live alert (no real orders)
 PAPER_ONLY_KINDS = ()   # v9.14: empty = paper-trade every live alert. Old value was ("BREAKOUT", "SWING"). # v9.11: paper-trade ONLY alerts that include one of these types (empty tuple = all live alerts). SWING is back in v9.12; from 14:00 (SWING) and 14:30 (BREAKOUT) those types stop, so later alerts are alert-only
-PAPER_SKIP_KINDS = ("VOLUME PRICE",)   # alert types that get NO paper trade (alert is still sent). VOLUME PRICE was half of 81 paper trades (1-9 Dec) and lost on all 4 rules. () = every live alert is paper-traded
+PAPER_SKIP_KINDS = ("VOLUME PRICE", "SWING", "PULLBACK")   # alert types that get NO paper trade (the alert is still sent). 23 Nov-10 Dec, 134 ATM paper trades: VOLUME PRICE (59) and SWING (22) lost on all 4 exit rules, PULLBACK (28) was about break-even. () = every live alert is paper-traded
 
 INDEX_KEY = "NSE_INDEX|Nifty 50"
 INSTR_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
@@ -287,6 +301,25 @@ RB_BARS = 6                  # 5-minute bars that must fit inside the range (6 =
 RB_MAX_RANGE = 60            # the whole range may be at most this many index points
 RB_FIRST = (10, 16)          # first alert time
 RB_LAST = (14, 0)            # last alert time
+# ---- v9.16: NR BREAKOUT (narrow-range day) and the BREAKOUT open-interest check ----
+NR_ENABLED = True            # NR BREAKOUT alert: yesterday was a narrow day, today's FIRST 5-minute close beyond the 09:15-09:29 range
+NR_LOOKBACK = 7              # yesterday's range is ranked against the last 7 sessions (yesterday included)
+NR_RANK = 2                  # narrow day = yesterday's range is among the NR_RANK smallest of those (1 = the smallest, a classic NR7)
+NR_FIRST = (9, 30)           # first alert time
+NR_LAST = (11, 30)           # last alert time (the first breakout of the day only; one alert a day)
+# ---- v9.18: TREND PULLBACK (trend day + pullback to EMA21) ----
+TPB_ENABLED = True           # TREND PULLBACK alert (paper trade first)
+TPB_FIRST = (10, 30)         # first alert time (the day type is known from 10:15)
+TPB_LAST = (14, 0)           # last alert time
+TPB_SLACK_PTS = 3            # the candle's low (CALL) / high (PUT) must reach within this many points of EMA21
+TPB_COOLDOWN_MIN = 90        # one idea at a time: no new TREND PULLBACK within this many minutes of the last one (= the 90-minute hold in the test)
+TPB_STOP_PTS = 25            # stop idea
+TPB_TARGET_PTS = 40          # target idea
+TPB_HOLD_MIN = 90            # time exit idea
+SR_USE_VIX = True            # v9.17: add yesterday's close +/- the India VIX 1-sigma day range (close x VIX% / sqrt(252)) as support / resistance levels
+SR_ROOM_MODE = "tag"         # v9.17: "tag" = S/R CHECK line only (default); "block" = hold back alerts the S/R CHECK calls WEAK; "off" = no S/R CHECK line
+SR_ROOM_PTS = 60             # v9.17: a level closer than this counts as "little room" when futures OI is falling or PCR is against the signal (closer than SR_NEAR_PTS is always WEAK)
+BREAKOUT_OI_CONFIRM = True   # BREAKOUT alert only when futures open interest is NOT falling over OI_WINDOW candles (no OI data = allowed)
 DAYTREND_PAPER = True        # paper-trade the DAY TREND idea too (needs paper_trader.py and PAPER_TRADING; shows up as its own kind in the paper tally)
 DAYTYPE_LOG_DIR = "alerts"   # alerts/daytype_results.csv: one row per day, keep the folder between days
 VIX_ENABLED = True           # India VIX information line (never a filter: no link to trend or range in 38 days)
@@ -415,6 +448,10 @@ if not SRB_ENABLED:
     LIVE_KINDS = tuple(k for k in LIVE_KINDS if k != "SR BOUNCE")
 if RB_ENABLED:
     LIVE_KINDS = LIVE_KINDS + ("RANGE BREAKOUT",)      # v9.15
+if NR_ENABLED:
+    LIVE_KINDS = LIVE_KINDS + ("NR BREAKOUT",)         # v9.16
+if TPB_ENABLED:
+    LIVE_KINDS = LIVE_KINDS + ("TREND PULLBACK",)      # v9.18
 OB_MAX_RISK_PTS = 60         # skip OPENING BREAK if the stop (range middle) is further than this from the entry
 FLIP_COOLDOWN_MIN = 30       # no live alert in the opposite direction within this many minutes of the last live alert
 CHOP_WINDOW = 30             # candles checked for chop
@@ -746,6 +783,29 @@ def oi_buildup(df, fut):
     return name, do
 
 
+def oi_ok(df, fut, s, say=False) -> bool:
+    """v9.16: a BREAKOUT is sent only when futures open interest is not falling over OI_WINDOW candles (new positions, not short covering /
+    unwinding). No OI data = allowed. Other alert types are never touched. say=True prints a line when an alert is held back."""
+    if not BREAKOUT_OI_CONFIRM or s["kind"] != "BREAKOUT":
+        return True
+    r = oi_buildup(df, fut)
+    if r is None or r[1] > 0:
+        return True
+    if say:
+        print(f"  BREAKOUT {s['signal']} held back: futures OI {r[1]:+,.0f} over {OI_WINDOW} candles ({r[0].lower()})")
+        try:                              # saved so the filter can be checked later against the 1-minute data (never stops anything)
+            os.makedirs(DAYTYPE_LOG_DIR, exist_ok=True)
+            path = os.path.join(DAYTYPE_LOG_DIR, "breakout_oi_heldback.csv")
+            new = not os.path.exists(path)
+            with open(path, "a", encoding="utf-8") as f:
+                if new:
+                    f.write("time,signal,price,oi_change,oi_read\n")
+                f.write(f"{df.index[-1]:%Y-%m-%d %H:%M},{s['signal']},{float(df['Close'].iloc[-1]):.1f},{r[1]:.0f},{r[0]}\n")
+        except Exception as e:
+            print(f"  held-back log failed: {e}")
+    return False
+
+
 def option_line(price) -> str:
     """One compact line of option parameters for the summary; empty when option data is unavailable."""
     if not OPTION_DATA:
@@ -782,6 +842,10 @@ def alert_summary(df, fut, ind, signal, grp, price, ts) -> str:
            f"Entry {entry:,.1f} | Stop {stop:,.1f} | Target {target:,.1f} ({risk:.0f} pts risk)\n"
            f"Context (info only): for {', '.join(pro) if pro else 'none'} | against {', '.join(con) if con else 'none'}\n")
     out += sr_note(df, price, signal)
+    if SR_ROOM_MODE != "off":                      # v9.17
+        txt = sr_check(df, fut, price, signal)[1]
+        if txt:
+            out += f"S/R check: {txt}\n"
     out += option_line(price)
     ob = oi_buildup(df, fut)
     if ob:
@@ -1226,6 +1290,8 @@ KINDS = (("INDICATION", "SUMMARY only (3 of 10 won)"),
          ("SWING", "MEDIUM confidence (89 seen, about 44% won, +1,121 pts held to the next swing; late by design)"),
          ("SR BOUNCE", "MEDIUM confidence (price-action support / resistance zone touched 2+ times, EMA + VWAP agree; about 59% hit +30 before -30 in a 33-day replay, 09:30-14:00, no costs)"),
          ("RANGE BREAKOUT", "LOW confidence (thin edge: 128 trades in 38 days, 45% won, +Rs 8,675 = Rs 68 a trade with an ATM option, stop 15 / target 30 / 45 min; 53% with the day trend, 38% on no-trend days; paper trade first)"),
+         ("TREND PULLBACK", "LOW-MEDIUM confidence (new in v9.18; trend day + pullback to EMA21; 47-day replay 50 trades, 52% hit +40 before -25 in 90 min, +6.8 pts a trade after 2 pts cost; same trigger on non-trend days about 0; few trend days, paper trade first)"),
+         ("NR BREAKOUT", "UNPROVEN (new in v9.16, not back-tested: narrow-range yesterday, first 5-minute close beyond the opening range; paper trade it first, keep the stop)"),
          ("VOLUME PRICE", "MEDIUM confidence (about 6 in 10 hit +30 before -30 in 60 min, 181 seen in 35 days, VWAP + 30-min momentum confirmed; no costs, one rising month)"))
 
 
@@ -1256,6 +1322,10 @@ def time_ok(df, kind) -> bool:
         return False
     if kind == "RANGE BREAKOUT" and not (RB_FIRST <= hm <= RB_LAST):     # v9.15
         return False
+    if kind == "NR BREAKOUT" and not (NR_FIRST <= hm <= NR_LAST):        # v9.16
+        return False
+    if kind == "TREND PULLBACK" and not (TPB_FIRST <= hm <= TPB_LAST):   # v9.18
+        return False
     return not (kind == "BREAKOUT" and hm >= BREAKOUT_LAST)
 
 
@@ -1274,6 +1344,8 @@ def choppy(ind):
 def accuracy_ok(df, ind, s, st) -> bool:
     """v8.3: opposite-direction flips within FLIP_COOLDOWN_MIN are blocked, and chop blocks CHOP_KINDS."""
     if not ACCURACY_MODE or s["kind"] not in LIVE_KINDS:
+        return True
+    if s["kind"] == "TREND PULLBACK":      # v9.18: tested without the flip cooldown and chop filter (it only trades WITH the day trend)
         return True
     if s["kind"] == "RANGE BREAKOUT":      # v9.15: tested without the flip cooldown and chop filter (a range breakout comes out of a quiet range)
         return True
@@ -1657,10 +1729,111 @@ def opening_read_message(df, prev_close=None) -> str:
               "Past 12 days: the first-15-minute direction matched the day on 9 of 12 days, and the day's "
               "high or low was already set by 09:48 on all 12. Small sample, context only.",
               "", "Not financial advice."]
+    if NR_ENABLED and _PREV.get("nr_rank"):          # v9.16
+        lines.insert(len(lines) - 3, (f"Narrow-range day: yesterday's range {_PREV['yrange']:.0f} pts ranks {_PREV['nr_rank']} of the last {NR_LOOKBACK} sessions - "
+                                      + ("an NR BREAKOUT alert is ARMED for today." if _PREV.get("nr") else "no NR BREAKOUT alert today.")))
     return "\n".join(lines)
 
 
-_PREV = {"high": None, "low": None, "close": None}
+_PREV = {"high": None, "low": None, "close": None, "nr": None, "yrange": None, "nr_rank": None}
+
+
+def detect_nr_breakout(df, ind):
+    """NR BREAKOUT (v9.16): yesterday was a narrow-range day (see fetch_prev_levels). The FIRST 5-minute bar of today that closes beyond the
+    09:15-09:29 range, between NR_FIRST and NR_LAST, gives one CALL / PUT idea. Not back-tested: paper trade first."""
+    if not NR_ENABLED or not _PREV.get("nr") or len(df) < 20:
+        return None
+    d = df[df.index.date == df.index[-1].date()]
+    if len(d) < 20 or (d.index[0].hour, d.index[0].minute) != (9, 15):        # the day must be complete from 09:15
+        return None
+    mins = d.index.hour * 60 + d.index.minute - (9 * 60 + 15)
+    if mins[-1] % 5 != 4:                                                     # only on the last 1-minute candle of a 5-minute bar
+        return None
+    bars = [(float(z["High"].max()), float(z["Low"].min()), float(z["Close"].iloc[-1]), z.index[-1]) for _, z in d.groupby(mins // 5)]
+    if len(bars) < 4:
+        return None
+    orh, orl = max(b[0] for b in bars[:3]), min(b[1] for b in bars[:3])
+    for _, _, cl, end in bars[3:]:
+        if not (NR_FIRST <= (end.hour, end.minute) <= NR_LAST):
+            continue
+        sgn = 1 if cl > orh else -1 if cl < orl else 0
+        if not sgn:
+            continue
+        if end != df.index[-1]:                                               # the first breakout came earlier: one alert a day
+            return None
+        return {"signal": CALL if sgn > 0 else PUT, "key": f"{end:%Y-%m-%d} NR {end:%H%M}", "entry": cl,
+                "stop": cl - sgn * ALERT_RISK_PTS, "d": sgn,
+                "why": [f"Narrow-range day: yesterday's range was {_PREV['yrange']:.0f} pts, rank {_PREV['nr_rank']} of the last {NR_LOOKBACK} sessions "
+                        "(1 = smallest). Quiet days are often followed by a wider one.",
+                        f"First 5-minute close {'above' if sgn > 0 else 'below'} the opening range {orl:,.1f} to {orh:,.1f}, at {cl:,.1f}.",
+                        "New setup, not back-tested: paper trade first and keep the stop."]}
+    return None
+
+
+def _tpb_day_trend(df, ind) -> int:
+    """v9.18: +1 / -1 when today is a TREND day by the 10:15 DAY TYPE rule (first hour > DAYTYPE_MIN_FH_PTS and futures on the same side of VWAP), else 0."""
+    d = df[df.index.date == df.index[-1].date()]
+    if len(d) < OPENING_RANGE_MIN + 5 or (d.index[0].hour, d.index[0].minute) != (9, 15):
+        return 0
+    mins = d.index.hour * 60 + d.index.minute
+    sub = d[mins <= DAYTYPE_AT[0] * 60 + DAYTYPE_AT[1]]
+    if (sub.index[-1].hour, sub.index[-1].minute) != DAYTYPE_AT:        # the 10:15 candle must exist
+        return 0
+    move = float(sub["Close"].iloc[-1] - d["Open"].iloc[0])
+    g = ind["vwap_gap"].reindex(sub.index).iloc[-1]
+    if pd.isna(g) or abs(move) <= DAYTYPE_MIN_FH_PTS or move * g <= 0:
+        return 0
+    return 1 if move > 0 else -1
+
+
+def _tpb_events(df, ind) -> list:
+    """v9.18: candle times of every TREND PULLBACK trigger today after the one-at-a-time cooldown (same on live and replay)."""
+    dtr = _tpb_day_trend(df, ind)
+    if not dtr:
+        return []
+    day = df.index[-1].date()
+    out, last = [], None
+    for k in range(len(df)):
+        t = df.index[k]
+        if t.date() != day or not (TPB_FIRST <= (t.hour, t.minute) <= TPB_LAST):
+            continue
+        x = ind.iloc[k]
+        if pd.isna(x["vwap_gap"]) or pd.isna(x["ema21"]) or pd.isna(x["ema50"]):
+            continue
+        r, e21 = df.iloc[k], float(x["ema21"])
+        if dtr > 0:
+            hit = (r["Low"] <= e21 + TPB_SLACK_PTS and r["Close"] > r["Open"] and r["Close"] > e21
+                   and x["vwap_gap"] > 0 and e21 > x["ema50"])
+        else:
+            hit = (r["High"] >= e21 - TPB_SLACK_PTS and r["Close"] < r["Open"] and r["Close"] < e21
+                   and x["vwap_gap"] < 0 and e21 < x["ema50"])
+        if not hit:
+            continue
+        if last is not None and (t - last).total_seconds() < TPB_COOLDOWN_MIN * 60:
+            continue
+        last = t
+        out.append((t, dtr))
+    return out
+
+
+def detect_trend_pullback(df, ind):
+    """TREND PULLBACK (v9.18): on a TREND day, the candle pulls back to EMA21 and closes back in the trend direction."""
+    if not TPB_ENABLED or len(df) < 40 or len(ind) < len(df):
+        return None
+    t = df.index[-1]
+    if not (TPB_FIRST <= (t.hour, t.minute) <= TPB_LAST):
+        return None
+    hit = next((d for tt, d in _tpb_events(df, ind) if tt == t), None)
+    if not hit:
+        return None
+    price, e21 = float(df["Close"].iloc[-1]), float(ind["ema21"].iloc[-1])
+    return {"signal": CALL if hit > 0 else PUT, "key": f"{t:%Y-%m-%d} TPB {t:%H%M}", "entry": price,
+            "stop": price - hit * TPB_STOP_PTS, "d": hit,
+            "why": [f"TREND {'UP' if hit > 0 else 'DOWN'} day (first hour beyond {DAYTYPE_MIN_FH_PTS} pts, futures on the same side of VWAP).",
+                    f"Pullback to EMA21 ({e21:,.1f}): the candle reached it and closed {'green above' if hit > 0 else 'red below'} it at {price:,.1f}; "
+                    "EMA21 / EMA50 and futures VWAP agree with the trend.",
+                    f"Idea: stop {price - hit * TPB_STOP_PTS:,.1f} ({TPB_STOP_PTS} pts), target {price + hit * TPB_TARGET_PTS:,.1f} ({TPB_TARGET_PTS} pts), "
+                    f"time exit after {TPB_HOLD_MIN} min. New in v9.18: paper trade first."]}
 
 
 def fetch_prev_levels():
@@ -1669,13 +1842,18 @@ def fetch_prev_levels():
         token = os.environ.get("UPSTOX_ACCESS_TOKEN")
         today = datetime.now(IST).date()
         url = (f"https://api.upstox.com/v3/historical-candle/{quote(INDEX_KEY, safe='')}/days/1/"
-               f"{(today - timedelta(days=1)).isoformat()}/{(today - timedelta(days=10)).isoformat()}")
+               f"{(today - timedelta(days=1)).isoformat()}/{(today - timedelta(days=14)).isoformat()}")
         r = requests.get(url, headers={"Accept": "application/json", "Authorization": f"Bearer {token}"}, timeout=10)
         r.raise_for_status()
         candles = r.json()["data"]["candles"]   # [ts, o, h, l, c, ...]
         if candles:
-            c = max(candles, key=lambda x: x[0])
+            cs = sorted(candles, key=lambda x: x[0], reverse=True)          # newest first
+            c = cs[0]
             _PREV.update(high=float(c[2]), low=float(c[3]), close=float(c[4]))
+            rngs = [float(x[2]) - float(x[3]) for x in cs[:NR_LOOKBACK]]    # v9.16: is yesterday a narrow-range day? (today's flag; a replay of an older day reuses it)
+            if len(rngs) >= NR_LOOKBACK:
+                rank = sorted(rngs).index(rngs[0]) + 1                       # 1 = the smallest of the last NR_LOOKBACK sessions
+                _PREV.update(nr=rank <= NR_RANK, yrange=rngs[0], nr_rank=rank)
     except Exception as e:
         print(f"Previous day levels not available ({e}); support / resistance will use today's levels only.")
 
@@ -1695,6 +1873,14 @@ def sr_levels(df, price):
     if SR_ROUND_STEP:
         base = round(price / SR_ROUND_STEP) * SR_ROUND_STEP
         lv += [(float(base + k * SR_ROUND_STEP), "round") for k in range(-2, 3)]
+    if SR_USE_VIX and _PREV.get("close"):                 # v9.17: VIX 1-sigma day range around yesterday's close
+        try:
+            vx = _VIX["now"] if _VIX.get("now") is not None else _VIX.get("prev")
+            if vx:
+                em = float(_PREV["close"]) * (float(vx) / 100.0) / math.sqrt(252)
+                lv += [(float(_PREV["close"]) + em, "VIX 1-sigma up"), (float(_PREV["close"]) - em, "VIX 1-sigma down")]
+        except Exception:
+            pass
     if SR_USE_OI_WALLS and OPTION_DATA:
         try:
             o = option_snapshot(price)
@@ -1742,6 +1928,60 @@ def sr_note(df, price, signal) -> str:
     except Exception as e:
         print(f"  support / resistance failed: {e}")
         return ""
+
+
+def sr_check(df, fut, price, signal):
+    """v9.17: (weak_reasons, text). The room to the nearest OPPOSING level (support / resistance incl. option OI walls and the VIX 1-sigma range)
+    read together with futures OI and the near-the-money PCR. WEAK when the level is closer than SR_NEAR_PTS, or closer than SR_ROOM_PTS while
+    futures OI is falling or PCR is against the signal. Information in 'tag' mode, a hold-back in 'block' mode. Never raises."""
+    try:
+        d = 1 if signal == CALL else -1
+        sup, res = sr_nearest(df, price)
+        opp = res if d > 0 else sup
+        room = opp[2] if opp else None
+        ob = oi_buildup(df, fut)
+        o = option_snapshot(price) if OPTION_DATA else None
+        pcr = o.get("pcr_near") if o else None
+        pcr_against = pcr is not None and ((d > 0 and pcr <= OPT_PCR_BEAR) or (d < 0 and pcr >= OPT_PCR_BULL))
+        oi_falling = ob is not None and ob[1] < 0
+        weak = []
+        if room is not None and room < SR_NEAR_PTS:
+            weak.append(f"{'resistance' if d > 0 else 'support'} only {room:.0f} pts away")
+        if room is not None and SR_NEAR_PTS <= room < SR_ROOM_PTS and oi_falling:
+            weak.append(f"futures OI falling with a level {room:.0f} pts away")
+        if room is not None and SR_NEAR_PTS <= room < SR_ROOM_PTS and pcr_against:
+            weak.append(f"PCR {pcr:.2f} against the signal with a level {room:.0f} pts away")
+        bits = [f"room {room:.0f} pts to {opp[1]} {opp[0]:,.0f}" if opp else "no opposing level found"]
+        if ob:
+            bits.append(f"futures OI {ob[0].lower()}")
+        if pcr is not None:
+            bits.append(f"PCR {pcr:.2f} ({'put writers' if pcr >= OPT_PCR_BULL else 'call writers' if pcr <= OPT_PCR_BEAR else 'balanced'})")
+        return weak, ("WEAK (" + "; ".join(weak) + ")" if weak else "OK") + " | " + " | ".join(bits)
+    except Exception as e:
+        print(f"  S/R check failed: {e}")
+        return [], ""
+
+
+def sr_ok(df, fut, s, price, say=False) -> bool:
+    """v9.17: in SR_ROOM_MODE = "block" only: hold back a CALL / PUT alert the S/R check calls WEAK (saved to sr_heldback.csv). Live only, not in the day replay."""
+    if SR_ROOM_MODE != "block" or s["kind"] not in LIVE_KINDS:
+        return True
+    weak, _ = sr_check(df, fut, price, s["signal"])
+    if not weak:
+        return True
+    if say:
+        print(f"  {s['kind']} {s['signal']} held back by the S/R check: {'; '.join(weak)}")
+        try:
+            os.makedirs(DAYTYPE_LOG_DIR, exist_ok=True)
+            path = os.path.join(DAYTYPE_LOG_DIR, "sr_heldback.csv")
+            new = not os.path.exists(path)
+            with open(path, "a", encoding="utf-8") as f:
+                if new:
+                    f.write("time,kind,signal,price,reasons\n")
+                f.write(f"{df.index[-1]:%Y-%m-%d %H:%M},{s['kind']},{s['signal']},{price:.1f},{'; '.join(weak)}\n")
+        except Exception as e:
+            print(f"  held-back log failed: {e}")
+    return False
 
 
 def fetch_prev_close():
@@ -2043,6 +2283,10 @@ def scan_candle(df, fut):
         out.append({"kind": "INDICATION", **ind_sig})
     sig, _, why, trig = analyze(df, fut)
     if sig != WAIT:
+        why = list(why)
+        oi = oi_buildup(df, fut) if BREAKOUT_OI_CONFIRM else None
+        if oi and oi[1] > 0:             # v9.16: shown when the OI check passed
+            why.append(f"Futures open interest {oi[1]:+,.0f} over {OI_WINDOW} candles ({oi[0].lower()}): positions are being added, not closed")
         out.append({"kind": "BREAKOUT", "signal": sig, "key": trig, "why": why})
     ob = detect_opening_break(df)
     if ob:
@@ -2061,6 +2305,12 @@ def scan_candle(df, fut):
     rb = detect_range_breakout(df, ind)
     if rb:
         out.append({"kind": "RANGE BREAKOUT", **rb})
+    nr = detect_nr_breakout(df, ind)
+    if nr:
+        out.append({"kind": "NR BREAKOUT", **nr})
+    tpb = detect_trend_pullback(df, ind)
+    if tpb:
+        out.append({"kind": "TREND PULLBACK", **tpb})
     vp = detect_volume_price(df, ind)
     if vp:
         out.append({"kind": "VOLUME PRICE", **vp})
@@ -2191,7 +2441,7 @@ def process_candle(df, fut, now, st: State) -> list:
     send = [s for s in sigs
             if not stale and time_ok(df, s["kind"]) and aligned_ok(df, s["kind"], s["signal"])
             and s["kind"] in LIVE_KINDS and accuracy_ok(df, ind, s, st) and daytype_ok(st, df, s)
-            and context_ok(df, fut, ind, s["signal"], float(price))
+            and context_ok(df, fut, ind, s["signal"], float(price)) and oi_ok(df, fut, s, say=True) and sr_ok(df, fut, s, float(price), say=True)
             and st.allow(s["kind"], s["key"], now)]
     groups = {}
     for s in send:
@@ -2276,6 +2526,8 @@ def day_signals(df: pd.DataFrame, fut, skipped=None, late=None):
             if not aligned_ok(d, s["kind"], s["signal"]):
                 if skipped is not None and st_skip.allow(s["kind"], s["key"], d.index[-1]):
                     skipped.append((d.index[-1], s["kind"], s["signal"], i))
+                continue
+            if not oi_ok(d, f, s):
                 continue
             if not accuracy_ok(d, ind_d, s, st):
                 continue
