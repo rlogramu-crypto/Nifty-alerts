@@ -25,3 +25,12 @@ jobs:
         with:
           name: trade-screens
           path: alerts/trade_screens_*
+      - name: Send to Telegram
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          for f in alerts/trade_screens_*.mp4 alerts/trade_screens_*.xlsx; do
+            curl -fsS "https://api.telegram.org/bot$TOKEN/sendDocument" \
+              -F chat_id="$CHAT" -F document=@"$f"
+          done
