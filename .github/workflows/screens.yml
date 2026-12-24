@@ -5,11 +5,13 @@ on:
       day:
         description: "YYYY-MM-DD (blank = latest)"
         required: false
-  schedule:
-    - cron: "30 11 * * 1-5"   # 5:00 PM IST, Mon-Fri
+  workflow_run:
+    workflows: ["Day data file"]   # must match the name of the workflow that runs paper_trader.py
+    types: [completed]
 
 jobs:
   screens:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +20,11 @@ jobs:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: pip install pandas matplotlib openpyxl
-      - run: python make_screens.py $DAY
+      - name: Make screens
+        run: |
+          # automatic runs use today's date (IST) only, never an older day
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then DAY=$(TZ=Asia/Kolkata date +%F); fi
+          python make_screens.py $DAY
         env:
           DAY: ${{ inputs.day }}
       - uses: actions/upload-artifact@v4
