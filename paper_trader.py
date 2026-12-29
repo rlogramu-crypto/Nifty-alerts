@@ -1,5 +1,5 @@
 """
-paper_trader.py (v9.20: new variants tpb = TREND PULLBACK exit in option points and hold90 = no stop / no target, 90 minutes; v9.16: optional entry guard PAPER_JUMP_MAX; v9.15: logs the premium jump before entry, separates the day before expiry) - PAPER (simulated) option trades for every live alert. Places NO orders, needs no static IP.
+paper_trader.py (v9.22: new variants wide6_lock / wide8_lock / vol2_lock = original rule, and at 70% of the target the stop locks 40% of the target; v9.21: every rule except ladder moves its stop ONCE, to entry +2, when the price reaches entry +5; v9.20: new variants tpb = TREND PULLBACK exit in option points and hold90 = no stop / no target, 90 minutes; v9.16: optional entry guard PAPER_JUMP_MAX; v9.15: logs the premium jump before entry, separates the day before expiry) - PAPER (simulated) option trades for every live alert. Places NO orders, needs no static IP.
 
 How it works
   1. When the scanner sends a CALL / PUT alert (any live kind, SWING included), queue_signal() notes it. Right AFTER the
@@ -17,7 +17,9 @@ How it works
                   gained +6 -> stop entry+5, target entry+14   ... and so on.
        wide6  : stop 6 below the entry, target 15 above, nothing moves (a stop wider than normal 1-minute noise).
        wide8  : stop 8 below the entry, target 20 above, nothing moves.
-     All four are logged side by side so you can compare them on the same trades. Change the numbers below to test others.
+     v9.21: in every rule EXCEPT ladder, the first time the price reaches entry +5 the stop-loss moves to entry +2, once, and
+     then stays there (ATM: 5 and 2 are multiplied by the same scale as the other distances).
+     All rules are logged side by side so you can compare them on the same trades. Change the numbers below to test others.
   2b. A second paper trade is opened for the SAME alert on the ATM option (the strike nearest the index). Its premium is
      much higher, so its stops and targets are the same four rules multiplied by (its delta / 0.3): an ATM option with
      delta 0.5 uses 5/17, 10/25 ... instead of 3/10, 6/15 ... (an option moves about "delta" points per index point, so
@@ -57,6 +59,7 @@ SL_PTS, TARGET_PTS = 3.0, 10.0                             # stop-loss 3 below t
 FIRST_TRIGGER_PTS = 2.0                                    # ladder: when the price is this far above the entry ...
 FIRST_STOP_ABOVE = 1.0                                     # ... the stop-loss moves to this far ABOVE the entry
 STEP_PTS = 2.0                                             # then every further STEP_PTS gained, stop and target both move STEP_PTS
+LOCK_TRIGGER_PTS, LOCK_STOP_ABOVE = 5.0, 2.0               # v9.21: all rules but ladder: at entry +5 the stop moves once to entry +2
 SLIPPAGE_PTS = 0.5                                         # per side, a guess
 EXIT_AT = (15, 15)                                         # still open then: exit
 ENTRY_LAST = (15, 10)                                      # an alert after this time is not paper-traded (status TOO LATE)
@@ -69,7 +72,7 @@ EXCHANGE_TXN = 0.000495           # NSE options, % of premium, both sides (Upsto
 SEBI_FEE = 10 / 1e7               # Rs 10 per crore
 STAMP_ON_BUY = 0.00003            # 0.003% of the premium bought
 GST = 0.18                        # on brokerage + exchange charge + SEBI fee
-VARIANTS = ("fixed", "ladder", "wide6", "wide8", "vol2", "tpb", "hold90")
+VARIANTS = ("fixed", "ladder", "wide6", "wide8", "vol2", "tpb", "hold90", "wide6_lock", "wide8_lock", "vol2_lock")
 RULES = {                                                  # option points for an option priced about 20-25
     "fixed": dict(stop=3.0, target=10.0),
     "ladder": dict(stop=3.0, target=10.0, ladder=True),
@@ -85,8 +88,12 @@ RULES = {                                                  # option points for a
     "tpb": dict(stop=7.5, target=12.0, max_min=90),
     # v9.20 hold90: no stop, no target, exit 90 minutes after entry (or 15:15). Modelled on 50 TREND PULLBACK signals it looked best but with large single losses.
     "hold90": dict(stop=999.0, max_min=90),
+    # v9.22 profit lock (no +5 -> +2 move): when the price has covered lock_at of the way to the target, the stop moves once to lock_keep of that distance.
+    "wide6_lock": dict(stop=6.0, target=15.0, lock_at=0.7, lock_keep=0.4),
+    "wide8_lock": dict(stop=8.0, target=20.0, lock_at=0.7, lock_keep=0.4),
+    "vol2_lock": dict(stop=6.0, vol_k=2.0, target_mult=2.5, lock_at=0.7, lock_keep=0.4),
 }
-LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20", "vol2": "vol2 (stop = max(6, 2 x recent 1-min range), target 2.5 x stop)", "tpb": "tpb (index 25 stop / 40 target = option 7.5 / 12 x scale, 90 min)", "hold90": "hold90 (no stop, no target, exit after 90 min)"}
+LABELS = {"fixed": "fixed 3/10", "ladder": "ladder (+2 -> stop +1, then +2 per +2)", "wide6": "wide 6/15", "wide8": "wide 8/20", "vol2": "vol2 (stop = max(6, 2 x recent 1-min range), target 2.5 x stop)", "tpb": "tpb (index 25 stop / 40 target = option 7.5 / 12 x scale, 90 min)", "hold90": "hold90 (no stop, no target, exit after 90 min)", "wide6_lock": "wide 6/15 + lock 40% at 70% of target", "wide8_lock": "wide 8/20 + lock 40% at 70% of target", "vol2_lock": "vol2 + lock 40% at 70% of target"}
 ATM_TOO = os.environ.get("PAPER_ATM", "on").lower() not in ("off", "0", "no")
 OTM_TOO = os.environ.get("PAPER_OTM", "off").lower() not in ("off", "0", "no")   # 20-25 priced option lost on every rule in the first 4 days: OFF by default (PAPER_OTM=on brings it back)
 # v9.16: optional entry guard. PAPER_JUMP_MAX=10 skips a paper trade (status SKIPPED JUMP; the ALERT is still sent) when the option's premium
@@ -323,6 +330,7 @@ def open_pending(fetch_rows, now=None, fetch_candles=None):
                              f"(bid {r['bid'] or '-'} / ask {r['ask'] or '-'}). Stop/target: {rules}")
             else:
                 lines.append(f"{r['mode']}: not traded ({r['status']}: {r['note']})")
+        lines.append("All rules except ladder and *_lock: at entry +5 the stop moves once to entry +2 (ATM: x scale). *_lock: at 70% of target, stop locks 40%.")
         lines.append("Fill = next minute's open. Results come after the close.")
         msgs.append("\n".join(lines))
     return msgs
@@ -387,7 +395,7 @@ def simulate(c, variant, scale=1.0, exit_at=None, pre_range=0.0):
         if max_min and (t - t0).total_seconds() >= max_min * 60:
             return done(f"TIME {max_min}m", o, t)
         moved = sl > entry - sl_pts + 1e-9
-        nm = "TRAIL" if trail_d is not None else "LADDER"
+        nm = "TRAIL" if trail_d is not None else "LADDER" if lad else "MOVED"
         if o <= sl:
             return done(f"{nm} SL (gap)" if moved else "SL (gap)", o, t)
         if o >= tp:
@@ -406,6 +414,11 @@ def simulate(c, variant, scale=1.0, exit_at=None, pre_range=0.0):
             best = max(best, h)
             if best - entry >= trail_start:
                 sl = max(sl, best - trail_d)
+        if rule.get("lock_at"):                                   # v9.22: profit lock near the target, from the next minute
+            if h >= entry + rule["lock_at"] * target_pts - 1e-9:
+                sl = max(sl, entry + rule["lock_keep"] * target_pts)
+        elif not lad and h >= entry + LOCK_TRIGGER_PTS * scale - 1e-9:  # v9.21: one move only, applies from the next minute
+            sl = max(sl, entry + LOCK_STOP_ABOVE * scale)
     return done("EOD (data ended)", float(c["Close"].iloc[-1]), c.index[-1])
 
 
@@ -532,7 +545,7 @@ def rebuild_from_trace(paper_path, trace_path_):
 # ---------------------------------------------------------------- 3. summary
 def tally(paper_dir=None):
     """Text summary over all paper files (empty string if there is nothing yet)."""
-    files = sorted(glob.glob(os.path.join(paper_dir or PAPER_DIR, "paper_*.csv")))
+    files = sorted(glob.glob(os.path.join(paper_dir or PAPER_DIR, "paper_2*.csv")))
     frames = [_read(p) for p in files]
     log = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLS)
     if log.empty:
