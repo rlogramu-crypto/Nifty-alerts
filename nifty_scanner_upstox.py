@@ -452,6 +452,11 @@ if NR_ENABLED:
     LIVE_KINDS = LIVE_KINDS + ("NR BREAKOUT",)         # v9.16
 if TPB_ENABLED:
     LIVE_KINDS = LIVE_KINDS + ("TREND PULLBACK",)      # v9.18
+PDB_ENABLED = True           # PREV DAY BREAK (TEST alert): 1-minute close crosses yesterday's high / low with futures on the same side of VWAP
+PDB_FIRST = (9, 45)          # first alert time
+PDB_LAST = (14, 30)          # last alert time (one per side per day)
+if PDB_ENABLED:
+    LIVE_KINDS = LIVE_KINDS + ("PREV DAY BREAK",)
 OB_MAX_RISK_PTS = 60         # skip OPENING BREAK if the stop (range middle) is further than this from the entry
 FLIP_COOLDOWN_MIN = 30       # no live alert in the opposite direction within this many minutes of the last live alert
 CHOP_WINDOW = 30             # candles checked for chop
@@ -1282,6 +1287,7 @@ def trend_events(df, fut):
 
 # Confidence labels use the 12-day replay (8-26 Oct 2026): win rate = 60-minute result in the signal's direction.
 KINDS = (("INDICATION", "SUMMARY only (3 of 10 won)"),
+         ("PREV DAY BREAK", "TEST ONLY (unproven: 27 signals in a 53-day index replay, small edge; paper trade it first)"),
          ("BREAKOUT", "HIGH confidence (about 7 in 10 won, 28 seen in 27 days, chop-filtered)"),
          ("FAKE BREAKOUT", "LOWER confidence (only 5 seen, 2 won)"),
          ("PULLBACK", "MEDIUM confidence (about 6 to 7 in 10 won, 10:00-14:00, chop-filtered)"),
@@ -1326,6 +1332,8 @@ def time_ok(df, kind) -> bool:
         return False
     if kind == "TREND PULLBACK" and not (TPB_FIRST <= hm <= TPB_LAST):   # v9.18
         return False
+    if kind == "PREV DAY BREAK" and not (PDB_FIRST <= hm <= PDB_LAST):
+        return False
     return not (kind == "BREAKOUT" and hm >= BREAKOUT_LAST)
 
 
@@ -1344,6 +1352,8 @@ def choppy(ind):
 def accuracy_ok(df, ind, s, st) -> bool:
     """v8.3: opposite-direction flips within FLIP_COOLDOWN_MIN are blocked, and chop blocks CHOP_KINDS."""
     if not ACCURACY_MODE or s["kind"] not in LIVE_KINDS:
+        return True
+    if s["kind"] == "PREV DAY BREAK":      # tested without the flip cooldown and chop filter
         return True
     if s["kind"] == "TREND PULLBACK":      # v9.18: tested without the flip cooldown and chop filter (it only trades WITH the day trend)
         return True
@@ -1836,6 +1846,27 @@ def detect_trend_pullback(df, ind):
                     f"time exit after {TPB_HOLD_MIN} min. New in v9.18: paper trade first."]}
 
 
+def detect_prev_day_break(df, ind):
+    """PREV DAY BREAK (TEST): the first 1-minute close of the day (from PDB_FIRST) that crosses above yesterday's high with futures above VWAP
+    (CALL), or below yesterday's low with futures below VWAP (PUT). One alert per side per day."""
+    if not PDB_ENABLED or not _PREV.get("high") or not _PREV.get("low") or len(df) < 2:
+        return None
+    today = df.index[-1].date()
+    close, gap = df["Close"], ind["vwap_gap"]
+    for sgn, level, name in ((1, _PREV["high"], "high"), (-1, _PREV["low"], "low")):
+        cross = ((sgn * (close - level) > 0) & (sgn * (close.shift(1) - level) <= 0) & (sgn * gap > 0))
+        hits = [t for t in df.index[cross.values] if t.date() == today and PDB_FIRST <= (t.hour, t.minute) <= PDB_LAST]
+        if not hits or len(df) - 1 - df.index.get_loc(hits[0]) > LATE_GRACE:      # only the first cross, and only while it is fresh
+            continue
+        price = float(close.iloc[-1])
+        return {"signal": CALL if sgn > 0 else PUT, "key": f"{today} PDB {name}", "entry": price,
+                "stop": price - sgn * ALERT_RISK_PTS, "d": sgn,
+                "why": [f"1-minute close {'above' if sgn > 0 else 'below'} yesterday's {name} {level:,.1f}, at {float(close.loc[hits[0]]):,.1f}.",
+                        f"Futures are {'above' if sgn > 0 else 'below'} VWAP.",
+                        f"Stop idea {price - sgn * ALERT_RISK_PTS:,.1f}. TEST alert: paper trade only."]}
+    return None
+
+
 def fetch_prev_levels():
     """v9.13: yesterday's high / low / close from the daily candles. Never raises; fills _PREV (None where unknown)."""
     try:
@@ -2305,6 +2336,9 @@ def scan_candle(df, fut):
     rb = detect_range_breakout(df, ind)
     if rb:
         out.append({"kind": "RANGE BREAKOUT", **rb})
+    pdb_ = detect_prev_day_break(df, ind)
+    if pdb_:
+        out.append({"kind": "PREV DAY BREAK", **pdb_})
     nr = detect_nr_breakout(df, ind)
     if nr:
         out.append({"kind": "NR BREAKOUT", **nr})
@@ -2448,7 +2482,8 @@ def process_candle(df, fut, now, st: State) -> list:
         groups.setdefault(s["signal"], []).append(s)      # same candle + same direction = one alert
     for signal, grp in groups.items():
         fired = True
-        mark_dir(st, df, signal)
+        if any(s["kind"] != "PREV DAY BREAK" for s in grp):      # the test alert must not block other alerts
+            mark_dir(st, df, signal)
         if alert_logger:                      # v9.3: forward-test log, must never stop an alert
             try:
                 pro, con = context_votes(df, fut, ind, signal, float(price))
@@ -2533,7 +2568,7 @@ def day_signals(df: pd.DataFrame, fut, skipped=None, late=None):
                 continue
             if st.allow(s["kind"], s["key"], d.index[-1]):
                 found.append((d.index[-1], s["kind"], s["signal"], i))
-                if s["kind"] in LIVE_KINDS:
+                if s["kind"] in LIVE_KINDS and s["kind"] != "PREV DAY BREAK":
                     mark_dir(st, d, s["signal"])
     return found
 
